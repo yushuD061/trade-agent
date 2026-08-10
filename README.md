@@ -6,9 +6,9 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.136.1-009688?logo=fastapi&logoColor=white)
 ![MCP](https://img.shields.io/badge/MCP-1.27.0-5A45FF)
 
-![image-20260810135644730](E:\agent\nanoclaw\image-20260810135644730.png)
+![image-20260810135644730](./image-20260810135644730.png)
 
-![](E:\agent\nanoclaw\0a371f7646f4184bcfbfebd36ee6e6c4.png)
+![](./0a371f7646f4184bcfbfebd36ee6e6c4.png)
 
 NanoClaw 把内部工作台、独立客户门户、CLI、QQ 和飞书收到的消息交给不同权限的 Agent，再通过受控工具完成企业知识检索、产品查询、询盘抽取、报价审批、邮件协作与记忆管理。
 
