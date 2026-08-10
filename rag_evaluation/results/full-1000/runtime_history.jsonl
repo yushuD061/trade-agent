@@ -1,0 +1,12 @@
+{"started_at": "2026-07-31T09:45:39.020533+00:00", "timeout_seconds": 300, "max_workers": 12, "batch_size": 5, "judge_max_tokens": 2048, "pending_rows": 5}
+{"started_at": "2026-07-31T09:51:19.426690+00:00", "timeout_seconds": 120, "max_workers": 2, "batch_size": 2, "judge_max_tokens": 512, "pending_rows": 2}
+{"started_at": "2026-07-31T09:53:52.088104+00:00", "timeout_seconds": 300, "max_workers": 12, "batch_size": 20, "judge_max_tokens": 2048, "pending_rows": 20}
+{"started_at": "2026-07-31T09:54:08.277226+00:00", "timeout_seconds": 300, "max_workers": 12, "batch_size": 20, "judge_max_tokens": 2048, "pending_rows": 20}
+{"started_at": "2026-07-31T09:54:35.993138+00:00", "timeout_seconds": 300, "max_workers": 2, "batch_size": 5, "judge_max_tokens": 2048, "pending_rows": 5}
+{"started_at": "2026-07-31T09:56:19.670230+00:00", "timeout_seconds": 300, "max_workers": 12, "batch_size": 20, "judge_max_tokens": 2048, "pending_rows": 20}
+{"started_at": "2026-07-31T10:08:11.988180+00:00", "timeout_seconds": 120, "max_workers": 12, "batch_size": 20, "judge_max_tokens": 2048, "pending_rows": 100}
+{"started_at": "2026-07-31T10:29:37.493371+00:00", "timeout_seconds": 120, "max_workers": 20, "batch_size": 50, "judge_max_tokens": 2048, "pending_rows": 200}
+{"started_at": "2026-07-31T10:56:13.202613+00:00", "timeout_seconds": 120, "max_workers": 20, "batch_size": 50, "judge_max_tokens": 2048, "pending_rows": 300, "new_rows_only": true}
+{"started_at": "2026-07-31T11:30:31.462836+00:00", "timeout_seconds": 120, "max_workers": 20, "batch_size": 50, "judge_max_tokens": 2048, "pending_rows": 300, "new_rows_only": true}
+{"started_at": "2026-07-31T13:26:21.315121+00:00", "timeout_seconds": 120, "max_workers": 20, "batch_size": 50, "judge_max_tokens": 2048, "pending_rows": 129, "new_rows_only": true}
+{"started_at": "2026-07-31T13:39:21.160228+00:00", "timeout_seconds": 300, "max_workers": 20, "batch_size": 50, "judge_max_tokens": 2048, "pending_rows": 100, "new_rows_only": false}

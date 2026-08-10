@@ -19,11 +19,18 @@ MemoryConsolidator 负责压缩对话历史，防止 Token 超限：
 
 import json
 import os
+import inspect
 from datetime import datetime
 from typing import Any
 from privacy import sanitize_text, safe_print as print
 
 from providers.base import LLMProvider
+from agent.context_budget import (
+    ConservativeTokenEstimator,
+    TokenEstimator,
+    truncate_text_to_tokens,
+)
+from agent.memory_runtime.compaction import plan_complete_turns
 
 
 class MemoryConsolidator:
@@ -38,6 +45,8 @@ class MemoryConsolidator:
         provider: LLMProvider,
         workspace: str,
         token_budget: int = 6000,
+        estimator: TokenEstimator | None = None,
+        summary_max_tokens: int = 8192,
     ) -> None:
         """
         Args:
@@ -48,6 +57,8 @@ class MemoryConsolidator:
         self.provider = provider
         self.workspace = workspace
         self.token_budget = token_budget
+        self.estimator = estimator or ConservativeTokenEstimator()
+        self.summary_max_tokens = summary_max_tokens
 
     def estimate_tokens(self, messages: list[dict[str, Any]]) -> int:
         """
@@ -62,15 +73,7 @@ class MemoryConsolidator:
         Returns:
             int: 估算的 Token 数量
         """
-        total_chars = 0
-
-        for msg in messages:
-            # 序列化为 JSON 字符串（支持中文）
-            msg_json = json.dumps(msg, ensure_ascii=False)
-            total_chars += len(msg_json)
-
-        # 假设平均每个 Token 约占 2 个字符
-        return total_chars // 2
+        return self.estimator.estimate_messages(messages)
 
     async def maybe_consolidate(
         self, messages: list[dict[str, Any]]
@@ -102,23 +105,25 @@ class MemoryConsolidator:
         
         print(f"\n  🗜️ Token 预算超出（{estimated_tokens}/{self.token_budget}），正在压缩...")
 
-        # 检查消息数量是否足够压缩
-        # 至少需要：第一条 + 最后 6 条 + 至少 1 条中间消息 = 8 条
-        if len(messages) < 8:
-            print(f"警告: Token 数量 {estimated_tokens} 超过预算 {self.token_budget}，但消息数量不足，无法压缩")
+        if len(messages) < 2:
             return messages
-
-        # 保留第一条（system prompt）和最后 6 条
         first_msg = messages[0]
-        last_messages = messages[-6:]
-
-        # 取中间的旧消息（要被压缩的部分）
-        old_messages = messages[1:-6]
+        history_budget = max(1, self.token_budget - self.estimate_tokens([first_msg]))
+        plan = plan_complete_turns(
+            messages[1:], max_turns=3, token_budget=history_budget,
+            estimator=self.estimator,
+        )
+        if not plan.needed:
+            return messages
+        old_messages = list(plan.evicted)
 
         print(f"压缩对话历史: Token {estimated_tokens} > {self.token_budget}, 压缩 {len(old_messages)} 条旧消息...")
 
         # 调用 _summarize 生成摘要
-        summary = await self._summarize(old_messages)
+        try:
+            summary = await self._summarize(old_messages)
+        except Exception:
+            return messages
 
         # 用一条系统消息替换旧消息
         summary_msg = {
@@ -127,7 +132,7 @@ class MemoryConsolidator:
         }
 
         # 构造压缩后的消息列表
-        compressed_messages = [first_msg, summary_msg] + last_messages
+        compressed_messages = [first_msg, summary_msg, *plan.retained]
 
         # 写入 HISTORY.md
         self._save_to_history(summary, len(old_messages))
@@ -176,20 +181,21 @@ class MemoryConsolidator:
 
         # 调用 LLM 生成摘要
         try:
-            response = await self.provider.chat(
-                messages=summary_request,
-                tools=None,  # 不使用工具
-            )
+            request = {"messages": summary_request, "tools": None}
+            if "max_output_tokens" in inspect.signature(self.provider.chat).parameters:
+                request["max_output_tokens"] = 2048
+            response = await self.provider.chat(**request)
 
             # 提取摘要内容
             if response.content:
-                return response.content.strip()
-            else:
-                return "（摘要生成失败，旧消息已丢弃）"
+                return truncate_text_to_tokens(
+                    response.content.strip(), self.summary_max_tokens, self.estimator,
+                )
+            raise RuntimeError("history_summary_unavailable")
 
         except Exception as e:
             print(f"警告: 摘要生成失败 - {e}")
-            return "（摘要生成失败，旧消息已丢弃）"
+            raise
 
     def _save_to_history(self, summary: str, original_count: int) -> None:
         """

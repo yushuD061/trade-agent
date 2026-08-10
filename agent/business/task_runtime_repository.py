@@ -24,6 +24,7 @@ TASK_STATUSES = frozenset({
     "waiting_review", "replanning", "retry_wait", "failed", "completed", "cancelled",
 })
 TERMINAL_TASK_STATUSES = frozenset({"completed", "cancelled"})
+ARCHIVABLE_TASK_STATUSES = frozenset({"completed", "failed", "cancelled"})
 STEP_STATUSES = frozenset({
     "pending", "running", "waiting_input", "waiting_review", "retry_wait",
     "failed", "completed", "cancelled", "superseded",
@@ -110,8 +111,10 @@ class ClaimedStep:
 
 @runtime_checkable
 class TaskRuntimeRepository(Protocol):
-    def create_task(self, owner: TaskOwner, conversation_id: str, title: str,
-                    context: Mapping[str, Any], plan: list[dict[str, Any]]) -> dict[str, Any]: ...
+    def create_task(self, owner: TaskOwner, conversation_id: str | None, title: str,
+                    context: Mapping[str, Any], plan: list[dict[str, Any]], *,
+                    template_id: str = "rfq_quote_followup",
+                    template_version: int = 1) -> dict[str, Any]: ...
     def get_task(self, task_id: str, owner: TaskOwner | None = None) -> dict[str, Any]: ...
     def list_tasks(self, owner: TaskOwner, conversation_id: str | None = None,
                    limit: int = 100) -> list[dict[str, Any]]: ...
@@ -119,6 +122,9 @@ class TaskRuntimeRepository(Protocol):
                owner: TaskOwner | None = None) -> list[TaskEvent]: ...
     def claim_step(self, worker_id: str, *, lease_seconds: int = 60,
                    task_id: str | None = None) -> ClaimedStep | None: ...
+    def check_source_access(self, source: Mapping[str, Any]) -> bool: ...
+    def check_monitor_target(self, target: Mapping[str, Any]) -> bool: ...
+    def run_due_monitors(self, *, limit: int = 100) -> list[dict[str, Any]]: ...
     def close(self) -> None: ...
 
 
@@ -153,9 +159,11 @@ class SQLiteTaskRuntimeRepository:
                 raise
 
     def migrate(self) -> None:
-        migration = Path(__file__).with_name("migrations") / "007_task_runtime.sqlite.sql"
         with self._lock:
-            self.connection.executescript(migration.read_text(encoding="utf-8"))
+            root = Path(__file__).with_name("migrations")
+            for name in ("007_task_runtime.sqlite.sql", "008_trade_business_workflow.sqlite.sql",
+                         "010_archive.sqlite.sql"):
+                self.connection.executescript((root / name).read_text(encoding="utf-8"))
             self.connection.commit()
 
     @staticmethod
@@ -232,12 +240,17 @@ class SQLiteTaskRuntimeRepository:
                 outputs[dependency] = json.loads(row["output_json"] or "{}")
         return {"context": claim.context, "dependencies": outputs}
 
-    def create_task(self, owner: TaskOwner, conversation_id: str, title: str,
-                    context: Mapping[str, Any], plan: list[dict[str, Any]]) -> dict[str, Any]:
-        try:
-            conversation_id = str(uuid.UUID(conversation_id))
-        except (ValueError, TypeError):
-            raise TaskRuntimeError("task_conversation_invalid", 422) from None
+    def create_task(self, owner: TaskOwner, conversation_id: str | None, title: str,
+                    context: Mapping[str, Any], plan: list[dict[str, Any]], *,
+                    template_id: str = "rfq_quote_followup",
+                    template_version: int = 1) -> dict[str, Any]:
+        if conversation_id:
+            try:
+                conversation_id = str(uuid.UUID(conversation_id))
+            except (ValueError, TypeError):
+                raise TaskRuntimeError("task_conversation_invalid", 422) from None
+        else:
+            conversation_id = str(uuid.uuid4())
         title = " ".join(str(title).split())[:255]
         if not title:
             raise TaskRuntimeError("task_title_invalid", 422)
@@ -246,9 +259,10 @@ class SQLiteTaskRuntimeRepository:
         with self.tx(immediate=True) as db:
             db.execute("""INSERT INTO task_instance(task_id,tenant_id,owner_type,owner_id,
               customer_account_id,conversation_id,title,template_id,template_version,status,
-              context_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'rfq_quote_followup',1,
-              'queued',?,?,?)""", (task_id, owner.tenant_id, owner.actor_type, owner.actor_id,
-                owner.customer_account_id, conversation_id, title, canonical_json(dict(context)), now, now))
+              context_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?,?)""",
+              (task_id, owner.tenant_id, owner.actor_type, owner.actor_id,
+               owner.customer_account_id, conversation_id, title, template_id, template_version,
+               canonical_json(dict(context)), now, now))
             db.execute("""INSERT INTO task_plan_revision(task_id,plan_version,instruction_id,
               plan_json,plan_hash,diff_json,created_at) VALUES(?,1,NULL,?,?,?,?)""",
               (task_id, canonical_json(plan), plan_hash,
@@ -260,9 +274,237 @@ class SQLiteTaskRuntimeRepository:
                   (new_id(), task_id, item["step_key"], ordinal, item["label_key"], item["executor"],
                    item["risk_level"], item["audience"], canonical_json(item.get("dependencies", [])), now, now))
             self._append_event(db, task_id, "task.created", "queued", safe={
-                "title": title, "template_id": "rfq_quote_followup", "plan_version": 1,
+                "title": title, "template_id": template_id,
+                "template_version": template_version, "plan_version": 1,
             })
         return self.get_task(task_id, owner)
+
+    def add_input_snapshots(self, task_id: str, sources: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        now, rows = now_utc(), []
+        with self.tx(immediate=True) as db:
+            self._require_task(db, task_id)
+            for source in sources:
+                source_type = str(source.get("type") or "").strip()
+                source_id = str(source.get("id") or "").strip()
+                if not source_type or not source_id:
+                    raise TaskRuntimeError("task_source_invalid", 422)
+                metadata = dict(source.get("metadata") or {})
+                raw_hash = str(source.get("raw_hash") or content_hash({
+                    "type": source_type, "id": source_id, "metadata": metadata,
+                    "content": source.get("content"),
+                }))
+                snapshot_id = new_id()
+                db.execute("""INSERT OR IGNORE INTO task_input_snapshot(
+                  snapshot_id,task_id,source_type,source_id,raw_hash,metadata_json,
+                  authorization_scope,created_at) VALUES(?,?,?,?,?,?,?,?)""",
+                  (snapshot_id, task_id, source_type, source_id, raw_hash,
+                   canonical_json(metadata), str(source.get("authorization_scope") or "workspace"), now))
+                row = db.execute("""SELECT * FROM task_input_snapshot WHERE task_id=? AND
+                  source_type=? AND source_id=? AND raw_hash=?""",
+                  (task_id, source_type, source_id, raw_hash)).fetchone()
+                rows.append(self._decode(row))
+        return rows
+
+    def check_source_access(self, source: Mapping[str, Any]) -> bool:
+        source_type = str(source.get("type") or "").strip()
+        source_id = str(source.get("id") or "").strip()
+        if not source_type or not source_id:
+            return False
+        if source_type in {"text", "pasted_text"}:
+            return True
+        if source_type == "upload" and source.get("content") not in {None, ""}:
+            return True
+        if source_type in {"file", "upload"}:
+            return Path(str(source.get("path") or source_id)).expanduser().is_file()
+        try:
+            if source_type == "email":
+                return self._monitor_snapshot("email", source_id)["status"] == "available"
+            if source_type == "mailbox":
+                return self.connection.execute("""SELECT account_id FROM ops_email_account
+                  WHERE account_id=? AND deleted_at IS NULL""", (source_id,)).fetchone() is not None
+            if source_type in {"business_record", "existing_business_record"}:
+                entity = self.connection.execute("""SELECT entity_id FROM task_business_entity
+                  WHERE entity_id=?""", (source_id,)).fetchone()
+                task = self.connection.execute("SELECT task_id FROM task_instance WHERE task_id=?",
+                                               (source_id,)).fetchone()
+                return entity is not None or task is not None
+        except Exception:
+            return False
+        return False
+
+    def check_monitor_target(self, target: Mapping[str, Any]) -> bool:
+        target_type = str(target.get("type") or "").strip()
+        target_id = str(target.get("id") or "").strip()
+        if target_type == "mailbox":
+            return self.check_source_access({"type": "mailbox", "id": target_id})
+        try:
+            return self._monitor_snapshot(target_type, target_id)["status"] == "available"
+        except TaskRuntimeError:
+            return False
+
+    def list_business_records(self, task_id: str, kind: str) -> list[dict[str, Any]]:
+        table = {"entities": "task_business_entity", "facts": "task_field_fact",
+                 "uncertainties": "task_uncertainty"}.get(kind)
+        if table is None:
+            raise TaskRuntimeError("task_record_kind_invalid", 404)
+        self._require_task(self.connection, task_id)
+        return [self._decode(row) for row in self.connection.execute(
+            f"SELECT * FROM {table} WHERE task_id=? ORDER BY created_at", (task_id,)).fetchall()]
+
+    def seed_business_records(self, task_id: str, context: Mapping[str, Any]) -> dict[str, int]:
+        now, facts, uncertainties = now_utc(), 0, 0
+        fields = ("customer_company", "buyer", "contact", "product_description", "sku",
+                  "quantity", "destination", "incoterm", "payment_terms", "currency")
+        required = {"product_description", "quantity", "destination"}
+        with self.tx(immediate=True) as db:
+            self._require_task(db, task_id)
+            for field in fields:
+                value = context.get(field)
+                if value not in (None, ""):
+                    normalized = canonical_json(value)
+                    existing = db.execute("""SELECT fact_id FROM task_field_fact WHERE task_id=?
+                      AND field_name=? AND normalized_value_json=? AND source_locator='task.context'
+                      AND resolution_status IN ('auto_confirmed','confirmed') LIMIT 1""",
+                      (task_id, field, normalized)).fetchone()
+                    if existing is None:
+                        db.execute("""INSERT INTO task_field_fact(fact_id,task_id,entity_id,field_name,
+                          raw_value_json,normalized_value_json,source_snapshot_id,source_locator,
+                          authority_level,confidence,resolution_status,created_at,updated_at)
+                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                          (new_id(), task_id, None, field, normalized, normalized, None,
+                           "task.context", "customer_or_operator_input", 1.0,
+                           "auto_confirmed", now, now))
+                        facts += 1
+                    db.execute("""UPDATE task_uncertainty SET status='resolved',resolved_at=?
+                      WHERE task_id=? AND field_name=? AND status='open'""", (now, task_id, field))
+                elif field in required:
+                    existing = db.execute("""SELECT uncertainty_id FROM task_uncertainty
+                      WHERE task_id=? AND field_name=? AND uncertainty_type='missing'
+                      AND status='open' LIMIT 1""", (task_id, field)).fetchone()
+                    if existing is None:
+                        db.execute("""INSERT INTO task_uncertainty(uncertainty_id,task_id,entity_id,
+                          field_name,uncertainty_type,impact_level,status,candidates_json,evidence_json,
+                          suggested_action,created_at) VALUES(?,?,?,?,?,'high','open','[]','[]',?,?)""",
+                          (new_id(), task_id, None, field, "missing", "provide_missing_value", now))
+                        uncertainties += 1
+        return {"facts": facts, "uncertainties": uncertainties}
+
+    def create_monitor_subscriptions(self, task_id: str,
+                                     targets: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        now, result = now_utc(), []
+        allowed_types = {"task", "email", "mailbox", "outbox", "quote", "price_inventory"}
+        with self.tx(immediate=True) as db:
+            self._require_task(db, task_id)
+            for target in targets:
+                target_type, target_id = str(target.get("type") or ""), str(target.get("id") or "")
+                if not target_type or not target_id:
+                    raise TaskRuntimeError("task_monitor_target_invalid", 422)
+                if target_type not in allowed_types:
+                    raise TaskRuntimeError("task_monitor_target_type_invalid", 422)
+                interval = max(60, min(int(target.get("interval_seconds") or 300), 86400))
+                subscription_id = new_id()
+                db.execute("""INSERT OR IGNORE INTO task_monitor_subscription(subscription_id,task_id,
+                  target_type,target_id,interval_seconds,cursor_json,status,next_run_at,created_at,updated_at)
+                  VALUES(?,?,?,?,?,'{}','active',?,?,?)""",
+                  (subscription_id, task_id, target_type, target_id, interval, now, now, now))
+                row = db.execute("""SELECT * FROM task_monitor_subscription WHERE task_id=? AND
+                  target_type=? AND target_id=?""", (task_id, target_type, target_id)).fetchone()
+                result.append(self._decode(row))
+        return result
+
+    def list_monitor_subscriptions(self, task_id: str) -> list[dict[str, Any]]:
+        self._require_task(self.connection, task_id)
+        return [self._decode(row) for row in self.connection.execute(
+            "SELECT * FROM task_monitor_subscription WHERE task_id=? ORDER BY created_at",
+            (task_id,)).fetchall()]
+
+    def _monitor_snapshot(self, target_type: str, target_id: str) -> dict[str, Any]:
+        queries = {
+            "task": ("""SELECT task_id,status,active_plan_version,last_sequence,version,error_code
+                       FROM task_instance WHERE task_id=?""", (target_id,)),
+            "email": ("""SELECT email_id,status,review_version,updated_at FROM ops_inbound_email
+                        WHERE email_id=?""", (target_id,)),
+            "mailbox": ("""SELECT account_id,COUNT(*) AS message_count,MAX(email_id) AS cursor
+                          FROM ops_inbound_email WHERE account_id=? GROUP BY account_id""", (target_id,)),
+            "outbox": ("""SELECT delivery_id,status,attempt_count,internet_message_id,
+                         last_error_code,updated_at FROM ops_email_delivery WHERE delivery_id=?""",
+                       (target_id,)),
+            "quote": ("""SELECT quote_draft_id,version,status,content_hash,approved_at
+                        FROM trade_quote_draft WHERE quote_draft_id=?""", (target_id,)),
+            "price_inventory": ("""SELECT sku,version,unit_price,currency,approval_status,valid_until
+                                  FROM trade_price_rule WHERE sku=? ORDER BY version DESC LIMIT 1""",
+                                (target_id,)),
+        }
+        if target_type not in queries:
+            raise TaskRuntimeError("task_monitor_target_type_invalid", 422)
+        statement, params = queries[target_type]
+        try:
+            row = self.connection.execute(statement, params).fetchone()
+        except Exception as exc:
+            return {"target_type": target_type, "target_id": target_id,
+                    "status": "unavailable", "error_code": type(exc).__name__}
+        if row is None:
+            return {"target_type": target_type, "target_id": target_id, "status": "not_found"}
+        return {"target_type": target_type, "target_id": target_id,
+                "status": "available", "record": self._decode(row)}
+
+    def run_due_monitors(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        """Poll selected durable subscriptions and append only changed observations."""
+        now = now_utc()
+        due = self.connection.execute("""SELECT * FROM task_monitor_subscription
+          WHERE status='active' AND next_run_at<=? ORDER BY next_run_at,subscription_id LIMIT ?""",
+          (now, max(1, min(int(limit), 500)))).fetchall()
+        results: list[dict[str, Any]] = []
+        for raw in due:
+            subscription = self._decode(raw)
+            snapshot = self._monitor_snapshot(
+                str(subscription["target_type"]), str(subscription["target_id"]))
+            result_hash = content_hash(snapshot)
+            changed = result_hash != subscription.get("last_result_hash")
+            next_run = (datetime.now(timezone.utc) + timedelta(
+                seconds=int(subscription["interval_seconds"]))).isoformat().replace("+00:00", "Z")
+            with self.tx(immediate=True) as db:
+                current = db.execute("""SELECT * FROM task_monitor_subscription
+                  WHERE subscription_id=? AND status='active'""",
+                  (subscription["subscription_id"],)).fetchone()
+                if current is None:
+                    continue
+                current = self._decode(current)
+                if current.get("last_result_hash") == result_hash:
+                    changed = False
+                db.execute("""UPDATE task_monitor_subscription SET cursor_json=?,next_run_at=?,
+                  last_run_at=?,last_result_hash=?,updated_at=? WHERE subscription_id=?""",
+                  (canonical_json(snapshot), next_run, now, result_hash, now,
+                   subscription["subscription_id"]))
+                if changed:
+                    self._append_event(db, subscription["task_id"], "task.monitor.changed",
+                        self._require_task(db, subscription["task_id"])["status"], "outcome_review",
+                        safe={"subscription_id": subscription["subscription_id"],
+                              "target_type": subscription["target_type"],
+                              "target_id": subscription["target_id"],
+                              "observation_status": snapshot["status"]},
+                        internal={"snapshot": snapshot, "result_hash": result_hash})
+                    record = snapshot.get("record") or {}
+                    if record.get("status") == "outcome_unknown":
+                        pending = db.execute("""SELECT action_id FROM task_human_action WHERE
+                          task_id=? AND step_key='outcome_review' AND status='pending'
+                          AND prompt_key='task.prompt.verify_unknown_outcome' LIMIT 1""",
+                          (subscription["task_id"],)).fetchone()
+                        if pending is None:
+                            action_id = new_id()
+                            db.execute("""INSERT INTO task_human_action(action_id,task_id,step_key,
+                              audience,status,prompt_key,payload_json,created_at)
+                              VALUES(?,?,?,'workspace','pending',?,?,?)""",
+                              (action_id, subscription["task_id"], "outcome_review",
+                               "task.prompt.verify_unknown_outcome", canonical_json({
+                                   "subscription_id": subscription["subscription_id"],
+                                   "target_type": subscription["target_type"],
+                                   "target_id": subscription["target_id"],
+                               }), now))
+                results.append({"subscription_id": subscription["subscription_id"],
+                                "task_id": subscription["task_id"], "changed": changed,
+                                "snapshot": snapshot, "next_run_at": next_run})
+        return results
 
     def _steps(self, db: sqlite3.Connection, task_id: str, plan_version: int) -> list[dict[str, Any]]:
         rows = db.execute("""SELECT * FROM task_step WHERE task_id=? AND plan_version=?
@@ -285,13 +527,17 @@ class SQLiteTaskRuntimeRepository:
                 "SELECT * FROM task_checkpoint WHERE task_id=? ORDER BY created_at", (task_id,)).fetchall()]
             task["instructions"] = [self._decode(item) for item in self.connection.execute(
                 "SELECT * FROM task_instruction WHERE task_id=? ORDER BY created_at", (task_id,)).fetchall()]
+            task["monitor_subscriptions"] = [self._decode(item) for item in self.connection.execute(
+                "SELECT * FROM task_monitor_subscription WHERE task_id=? ORDER BY created_at",
+                (task_id,)).fetchall()]
             task["etag"] = f'"task-{task_id}-{task["version"]}"'
             return task
 
     def list_tasks(self, owner: TaskOwner, conversation_id: str | None = None,
                    limit: int = 100) -> list[dict[str, Any]]:
         clause, params = self._owner_clause(owner)
-        query = f"SELECT task_id FROM task_instance WHERE {clause}"
+        query = (f"SELECT task_id FROM task_instance WHERE {clause} AND NOT EXISTS "
+                 "(SELECT 1 FROM task_archive a WHERE a.task_id=task_instance.task_id)")
         if conversation_id:
             query += " AND conversation_id=?"
             params.append(conversation_id)
@@ -300,6 +546,156 @@ class SQLiteTaskRuntimeRepository:
         with self._lock:
             ids = [row["task_id"] for row in self.connection.execute(query, params).fetchall()]
         return [self.get_task(task_id, owner) for task_id in ids]
+
+    def tasks_for_conversation(self, conversation_id: str, owner: TaskOwner) -> list[dict[str, Any]]:
+        clause, params = self._owner_clause(owner)
+        params.append(conversation_id)
+        with self._lock:
+            rows = self.connection.execute(
+                f"SELECT task_id,title,status FROM task_instance WHERE {clause} AND conversation_id=? "
+                "ORDER BY updated_at DESC", params).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_archived_tasks(self, owner: TaskOwner, *, search: str = "", offset: int = 0,
+                            limit: int = 50) -> tuple[list[dict[str, Any]], int]:
+        clause, params = self._owner_clause(owner)
+        where = f"{clause}"
+        if search.strip():
+            where += " AND LOWER(t.title) LIKE ?"
+            params.append(f"%{search.strip().lower()}%")
+        count_params = list(params)
+        params.extend((max(1, min(int(limit), 100)), max(0, int(offset))))
+        with self._lock:
+            total = int(self.connection.execute(
+                f"SELECT COUNT(*) AS total FROM task_instance t JOIN task_archive a ON a.task_id=t.task_id WHERE {where}",
+                count_params).fetchone()["total"])
+            rows = self.connection.execute(
+                f"SELECT t.*,a.archived_at,a.archived_by FROM task_instance t JOIN task_archive a "
+                f"ON a.task_id=t.task_id WHERE {where} ORDER BY a.archived_at DESC,t.task_id DESC LIMIT ? OFFSET ?",
+                params).fetchall()
+        items = [self._decode(row) for row in rows]
+        for item in items:
+            item["etag"] = f'"task-{item["task_id"]}-{item["version"]}"'
+        return items, total
+
+    def archive_task(self, task_id: str, owner: TaskOwner, expected_etag: str | None,
+                     actor_id: str) -> dict[str, Any]:
+        with self.tx(immediate=True) as db:
+            row = self._require_task(db, task_id, owner)
+            self._require_archive_etag(row, expected_etag)
+            if row["status"] not in ARCHIVABLE_TASK_STATUSES:
+                raise TaskRuntimeError("task_not_archivable", 409)
+            existing = db.execute("SELECT 1 FROM task_archive WHERE task_id=?", (task_id,)).fetchone()
+            if existing:
+                raise TaskRuntimeError("task_already_archived", 409)
+            subscriptions = db.execute(
+                "SELECT subscription_id,status FROM task_monitor_subscription WHERE task_id=?",
+                (task_id,)).fetchall()
+            snapshot = {item["subscription_id"]: item["status"] for item in subscriptions}
+            now = now_utc()
+            db.execute("INSERT INTO task_archive(task_id,archived_at,archived_by,monitor_state_json) VALUES(?,?,?,?)",
+                       (task_id, now, actor_id, canonical_json(snapshot)))
+            db.execute("UPDATE task_monitor_subscription SET status='archived',updated_at=? "
+                       "WHERE task_id=? AND status='active'", (now, task_id))
+            db.execute("UPDATE task_instance SET version=version+1,updated_at=? WHERE task_id=?", (now, task_id))
+            self._append_event(db, task_id, "task.archived", row["status"], safe={"actor_id": actor_id})
+        return self.get_task(task_id, owner)
+
+    def restore_archived_task(self, task_id: str, owner: TaskOwner,
+                              expected_etag: str | None, actor_id: str) -> dict[str, Any]:
+        with self.tx(immediate=True) as db:
+            row = self._require_task(db, task_id, owner)
+            self._require_archive_etag(row, expected_etag)
+            archived = db.execute("SELECT * FROM task_archive WHERE task_id=?", (task_id,)).fetchone()
+            if archived is None:
+                raise TaskRuntimeError("task_not_archived", 409)
+            raw = archived["monitor_state_json"]
+            snapshot = json.loads(raw) if isinstance(raw, str) else (raw or {})
+            now = now_utc()
+            for subscription_id, status in snapshot.items():
+                db.execute("UPDATE task_monitor_subscription SET status=?,updated_at=? "
+                           "WHERE subscription_id=? AND task_id=?", (status, now, subscription_id, task_id))
+            db.execute("DELETE FROM task_archive WHERE task_id=?", (task_id,))
+            db.execute("UPDATE task_instance SET version=version+1,updated_at=? WHERE task_id=?", (now, task_id))
+            self._append_event(db, task_id, "task.restored", row["status"], safe={"actor_id": actor_id})
+        return self.get_task(task_id, owner)
+
+    def task_archive_impact(self, task_id: str, owner: TaskOwner) -> dict[str, Any]:
+        with self._lock:
+            row = self._require_task(self.connection, task_id, owner)
+            archived = self.connection.execute("SELECT 1 FROM task_archive WHERE task_id=?", (task_id,)).fetchone()
+            tables = ("task_input_snapshot", "task_business_entity", "task_field_fact",
+                      "task_uncertainty", "task_monitor_subscription", "task_plan_revision",
+                      "task_step", "task_step_attempt", "task_checkpoint", "task_instruction",
+                      "task_human_action", "task_event", "task_resume_outbox", "task_artifact")
+            counts = {table: int(self.connection.execute(
+                f"SELECT COUNT(*) AS total FROM {table} WHERE task_id=?", (task_id,)).fetchone()["total"])
+                for table in tables}
+            refs = [dict(item) for item in self.connection.execute(
+                "SELECT subscription_id,task_id FROM task_monitor_subscription WHERE target_type='task' "
+                "AND target_id=? AND task_id<>? AND status='active'", (task_id, task_id)).fetchall()]
+        return {"task_id": task_id, "title": row["title"], "status": row["status"],
+                "archived": bool(archived), "subrecord_counts": counts,
+                "subrecord_count": sum(counts.values()), "monitor_references": refs,
+                "can_purge": bool(archived) and not refs,
+                "etag": f'"task-{task_id}-{row["version"]}"'}
+
+    @staticmethod
+    def _require_archive_etag(row: sqlite3.Row, expected_etag: str | None) -> None:
+        if not expected_etag:
+            raise TaskRuntimeError("archive_precondition_required", 428)
+        if expected_etag != f'"task-{row["task_id"]}-{row["version"]}"':
+            raise TaskRuntimeError("archive_version_conflict", 412)
+
+    def archive_idempotent(self, scope: str, key: str, payload: Mapping[str, Any],
+                           action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        if not key or len(key) > 128:
+            raise TaskRuntimeError("archive_idempotency_key_required", 400)
+        digest = content_hash(dict(payload))
+        with self._idempotency_lock:
+            row = self.connection.execute(
+                "SELECT * FROM archive_idempotency WHERE scope=? AND idempotency_key=?", (scope, key)).fetchone()
+            if row:
+                if row["payload_hash"] != digest:
+                    raise TaskRuntimeError("archive_idempotency_conflict", 409)
+                return json.loads(row["response_json"]) if isinstance(row["response_json"], str) else row["response_json"]
+            result = action()
+            with self.tx(immediate=True) as db:
+                db.execute("INSERT INTO archive_idempotency VALUES(?,?,?,?,?)",
+                           (scope, key, digest, canonical_json(result), now_utc()))
+            return result
+
+    def purge_task_records(self, task_id: str, owner: TaskOwner, expected_etag: str | None,
+                           actor_id: str) -> dict[str, int]:
+        del actor_id
+        with self.tx(immediate=True) as db:
+            row = self._require_task(db, task_id, owner)
+            self._require_archive_etag(row, expected_etag)
+            if db.execute("SELECT 1 FROM task_archive WHERE task_id=?", (task_id,)).fetchone() is None:
+                raise TaskRuntimeError("task_not_archived", 409)
+            refs = db.execute("SELECT subscription_id,task_id FROM task_monitor_subscription "
+                              "WHERE target_type='task' AND target_id=? AND task_id<>? AND status='active'",
+                              (task_id, task_id)).fetchall()
+            if refs:
+                exc = TaskRuntimeError("task_monitor_references_exist", 409)
+                exc.references = [dict(item) for item in refs]
+                raise exc
+            order = ("task_uncertainty", "task_field_fact", "task_business_entity",
+                     "task_input_snapshot", "task_monitor_subscription", "task_step_attempt",
+                     "task_checkpoint", "task_artifact", "task_human_action", "task_instruction",
+                     "task_event", "task_resume_outbox", "task_step", "task_plan_revision", "task_archive")
+            counts: dict[str, int] = {}
+            for table in order:
+                result = db.execute(f"DELETE FROM {table} WHERE task_id=?", (task_id,))
+                counts[table] = max(0, int(result.rowcount))
+            # Task idempotency is scoped, rather than linked by a foreign key.
+            result = db.execute("DELETE FROM task_idempotency WHERE scope LIKE ?", (f"%{task_id}%",))
+            counts["task_idempotency"] = max(0, int(result.rowcount))
+            result = db.execute("DELETE FROM archive_idempotency WHERE scope LIKE ?", (f"%{task_id}%",))
+            counts["archive_idempotency"] = max(0, int(result.rowcount))
+            result = db.execute("DELETE FROM task_instance WHERE task_id=?", (task_id,))
+            counts["task_instance"] = max(0, int(result.rowcount))
+            return counts
 
     def events(self, task_id: str, after_sequence: int = 0,
                owner: TaskOwner | None = None) -> list[TaskEvent]:
@@ -577,7 +973,7 @@ class SQLiteTaskRuntimeRepository:
         if status not in {"waiting_input", "waiting_review"}:
             raise TaskRuntimeError("task_wait_status_invalid")
         now, action_id = now_utc(), new_id()
-        audience = "customer" if status == "waiting_input" or claim.audience == "customer" else "workspace"
+        audience = "customer" if claim.audience == "customer" else "workspace"
         with self.tx(immediate=True) as db:
             task, _step = self._assert_lease(db, claim, worker_id)
             self._assert_transition(task["status"], status)
@@ -732,11 +1128,21 @@ class SQLiteTaskRuntimeRepository:
                 raise TaskRuntimeError("task_action_not_found", 404)
             if owner.is_customer and action["audience"] != "customer":
                 raise TaskRuntimeError("task_action_not_found", 404)
+            if action["step_key"] == "outcome_review" and action["prompt_key"] == "task.prompt.verify_unknown_outcome":
+                if decision not in {"confirm", "reject"}:
+                    raise TaskRuntimeError("task_decision_invalid", 422)
+                db.execute("""UPDATE task_human_action SET status='resolved',decision_json=?,
+                  resolved_at=?,resolved_by=? WHERE action_id=?""",
+                  (canonical_json({"decision": decision, "comment": comment[:1000]}),
+                   now, owner.actor_id, action_id))
+                self._append_event(db, task_id, "task.monitor.outcome_verified", task["status"],
+                    "outcome_review", safe={"action_id": action_id, "decision": decision})
+                return self.get_task(task_id, owner)
             step = db.execute("""SELECT * FROM task_step WHERE task_id=? AND plan_version=? AND step_key=?""",
                               (task_id, task["active_plan_version"], action["step_key"])).fetchone()
             if step is None or step["status"] != "waiting_review":
                 raise TaskRuntimeError("task_action_not_found", 404)
-            allowed_decisions = ({"approve", "reject"} if step["step_key"] == "internal_review"
+            allowed_decisions = ({"approve", "reject"} if step["step_key"] in {"internal_review", "workspace_review"}
                                  else {"confirm", "reject"} if step["step_key"] == "customer_confirmation"
                                  else set())
             if decision not in allowed_decisions:

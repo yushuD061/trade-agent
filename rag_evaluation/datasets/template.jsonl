@@ -1,0 +1,1 @@
+{"id":"replace-me-001","question":"请替换为基于当前知识库可回答的问题","reference_answer":"请写出人工核验的标准答案","relevant_document_ids":["replace-with-rag_document.document_id"],"relevant_parent_ids":["replace-with-rag_parent.parent_id"],"relevant_child_ids":["replace-with-rag_child.child_id"],"actor":{"actor_id":"rag-evaluation","roles":["replace-with-required-role"],"business_unit_id":"default"}}

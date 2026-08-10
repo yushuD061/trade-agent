@@ -60,6 +60,7 @@ class OpenAICompatProvider(LLMProvider):
         api_key: str,
         base_url: str,
         model: str,
+        max_output_tokens: int | None = None,
     ) -> None:
         """
         Args:
@@ -70,6 +71,7 @@ class OpenAICompatProvider(LLMProvider):
         self.api_key = api_key
         self.base_url = base_url
         self.model = model
+        self.max_output_tokens = max_output_tokens
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
 
     async def chat(
@@ -77,6 +79,7 @@ class OpenAICompatProvider(LLMProvider):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         model: str | None = None,
+        max_output_tokens: int | None = None,
     ) -> LLMResponse:
         """
         发送对话请求
@@ -90,6 +93,9 @@ class OpenAICompatProvider(LLMProvider):
                 "model": model or self.model,
                 "messages": messages,
             }
+            output_limit = max_output_tokens or self.max_output_tokens
+            if output_limit is not None:
+                request_params["max_tokens"] = int(output_limit)
 
             # 仅在 tools 存在时添加工具相关参数
             if tools:
@@ -148,6 +154,14 @@ class OpenAICompatProvider(LLMProvider):
             )
 
         except Exception as e:
+            error_text = str(e).casefold()
+            if "context" in error_text and any(
+                marker in error_text for marker in ("length", "window", "token", "maximum")
+            ):
+                return LLMResponse(
+                    content="context_window_exceeded",
+                    finish_reason="error",
+                )
             # 异常容错：返回错误响应而非抛出异常
             return LLMResponse(
                 content=sanitize_text(f"错误: API 调用失败 - {e}"),

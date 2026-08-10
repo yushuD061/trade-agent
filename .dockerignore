@@ -24,6 +24,9 @@ test2
 doc
 build
 dist
+frontend/node_modules
+frontend/coverage
+frontend/.vite
 
 # Ship only the three approved offline OCR models.
 .paddlex/*

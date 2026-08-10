@@ -159,6 +159,7 @@ class ConversationService:
                 raise ConversationError("conversation_deleted", 404)
             item.title = self.clean_title(title)
             item.updated_at = _now()
+            item.version += 1
             self._write(records)
             return item
 
@@ -178,6 +179,7 @@ class ConversationService:
             if item.deleted_at is None:
                 item.deleted_at = _now()
                 item.updated_at = item.deleted_at
+                item.version += 1
                 self._write(records)
             return item
 
@@ -189,8 +191,49 @@ class ConversationService:
                 raise ConversationError("conversation_not_deleted", 409)
             item.deleted_at = None
             item.updated_at = _now()
+            item.version += 1
             self._write(records)
             return item
+
+    def list_archived(self, *, search: str = "", offset: int = 0,
+                      limit: int = 50) -> tuple[list[Conversation], int]:
+        with self._lock:
+            records = [item for item in self._read() if item.deleted_at is not None]
+        query = search.strip().casefold()
+        if query:
+            records = [item for item in records if query in item.title.casefold()]
+        records.sort(key=lambda item: item.deleted_at or item.updated_at, reverse=True)
+        return records[offset:offset + limit], len(records)
+
+    def purge_metadata(self, conversation_id: str, expected_etag: str | None) -> Conversation:
+        with self._lock:
+            records = self._read()
+            item = self._find(records, conversation_id)
+            if item.deleted_at is None:
+                raise ConversationError("conversation_not_archived", 409)
+            if not expected_etag:
+                raise ConversationError("archive_precondition_required", 428)
+            if expected_etag != f'"conversation-{item.conversation_id}-{item.version}"':
+                raise ConversationError("archive_version_conflict", 412)
+            records.remove(item)
+            self._write(records)
+            return item
+
+    def restore_metadata(self, item: Conversation) -> None:
+        """Compensating write used only when a coordinated purge fails after index removal."""
+        with self._lock:
+            records = self._read()
+            if any(existing.conversation_id == item.conversation_id for existing in records):
+                return
+            records.append(item)
+            self._write(records)
+
+    def message_path(self, conversation_id: str) -> Path:
+        item = self.get(conversation_id, include_deleted=True)
+        path = (self.sessions_dir / item.message_file).resolve()
+        if self.sessions_dir.resolve() not in path.parents:
+            raise ConversationError("conversation_messages_unavailable", 500)
+        return path
 
     def messages(self, conversation_id: str, *, offset: int = 0, limit: int = 100) -> tuple[list[dict[str, Any]], int]:
         item = self.get(conversation_id)

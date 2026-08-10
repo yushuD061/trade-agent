@@ -1,10 +1,14 @@
-# NanoClaw
+# 外贸询盘、报价、跟单agent
 
 > 面向外贸询盘、企业知识检索与客户协作的多入口 AI Agent 工作台。
 
 ![Python](https://img.shields.io/badge/Python-3.11.9-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.136.1-009688?logo=fastapi&logoColor=white)
 ![MCP](https://img.shields.io/badge/MCP-1.27.0-5A45FF)
+
+![image-20260810135644730](E:\agent\nanoclaw\image-20260810135644730.png)
+
+![](E:\agent\nanoclaw\0a371f7646f4184bcfbfebd36ee6e6c4.png)
 
 NanoClaw 把内部工作台、独立客户门户、CLI、QQ 和飞书收到的消息交给不同权限的 Agent，再通过受控工具完成企业知识检索、产品查询、询盘抽取、报价审批、邮件协作与记忆管理。
 
@@ -166,9 +170,8 @@ Manager 默认打开 `http://127.0.0.1:3000/ui/`，用于管理 Gateway 状态�
 | 入口 | 默认地址 | 默认状态 | 用途 |
 |---|---|---|---|
 | 营销首页 | `http://127.0.0.1:8765/` | 开启 | 产品介绍与入口导航 |
-| 内部工作台 | `http://127.0.0.1:8765/workspace` | 开启 | 内部会话、知识库、邮箱和业务协作 |
+| 内部工作台 | `http://127.0.0.1:8767` | 开启 | 内部会话、知识库、邮箱和业务协作 |
 | 客户门户 | `http://127.0.0.1:8766/` | 开启 | 客户安全对话与公开信息查询 |
-| 独立工作台 | `http://127.0.0.1:8767/` | 关闭 | 与营销首页分端口运行的完整工作台 |
 | Manager | `http://127.0.0.1:3000/ui/` | 单独启动 | Gateway 与 MCP 管理 |
 
 所有 Web 服务默认只监听回环地址，不直接开放局域网或公网访问。
@@ -234,7 +237,6 @@ nanoclaw/
 | 业务数据库 | `sqlite` | MySQL 必须显式切换并完成迁移 |
 | RAG 向量后端 | `.env.example` 为 `sqlite` | 未加载 `.env` 时代码兜底为 `memory`；pgvector 与 Milvus 需显式切换 |
 | RAG 关键词后端 | `.env.example` 为 `sqlite` | 未加载 `.env` 时代码兜底为 `memory`；Elasticsearch 需显式切换 |
-| 独立工作台 | 关闭 | 开启后监听 `127.0.0.1:8767` |
 | 客户账号认证 | 关闭 | 启用前需要会话密钥和已批准的密码哈希依赖 |
 | 工作区长期记忆 | 关闭 | 迁移、治理和外部语义检索需分阶段启用 |
 | 客户私有长期记忆 | 关闭 | 与公开只读记忆不是同一数据域 |
@@ -244,6 +246,25 @@ nanoclaw/
 完整模板见 [`.env.example`](.env.example)。
 
 ## 测试
+
+### 外贸网站公开数据采集
+
+爬虫默认按照 `scrapy-dsprolight-master` 的流程采集：先读取
+`#categories_block_left ul li a` 分类，再请求分类页的 `n=100` 商品列表，最后抓取
+`#thumbs_list_frame`、`#bigpic` 和 `.more_info_block.clearfix` 商品详情。只支持无需登录的
+HTML 页面，不执行 JavaScript，也不会绕过验证码或网站访问限制：
+
+```powershell
+.\.venv\Scripts\python.exe tools\trade_crawler.py `
+  --url https://www.dsprolight.com/new-products.php `
+  --output-dir outputs\trade-crawl `
+  --max-pages 30 `
+  --max-depth 2
+```
+
+默认结果包含 `products.csv`、`products.json` 和逐 URL 状态文件 `crawl_report.json`；传入
+`--mode generic` 才使用通用页面采集并生成 `trade_items.*`。正式采集前应确认目标网站
+的 robots.txt、服务条款以及适用的数据和隐私法规。
 
 根目录 pytest 配置只收集 `test/`，运行主项目回归测试：
 
@@ -328,10 +349,11 @@ docker compose up -d --build
 
 | 服务入口 | 默认地址 | 建议访问方式 |
 |---|---|---|
-| 营销首页与内部工作台 | `http://127.0.0.1:8765/` | 服务器本机、SSH 隧道或企业内网 |
+| 营销首页 | `http://127.0.0.1:8765/` | 服务器本机、SSH 隧道或企业内网 |
+| 内部工作台 | `http://127.0.0.1:8767/` | 服务器本机、SSH 隧道或企业内网 |
 | 客户门户 | `http://127.0.0.1:8766/` | 由 Nginx/Caddy 反向代理到 HTTPS |
 
-不要直接把 `8765` 暴露到公网，因为该端口同时包含 `/workspace` 内部工作台。若需要调整宿主机端口，修改 `.env` 中的 `NANOCLAW_WEB_PUBLIC_PORT` 和 `NANOCLAW_CUSTOMER_PORTAL_PUBLIC_PORT`；通常不应修改 `NANOCLAW_BIND_ADDRESS=127.0.0.1`。
+不要直接把 `8765` 或 `8767` 暴露到公网；官网与内部工作台分别使用独立端口。若需要调整宿主机端口，修改 `.env` 中对应的端口配置；通常不应修改 `NANOCLAW_BIND_ADDRESS=127.0.0.1`。
 
 ### 3. 健康检查与日志
 
@@ -405,3 +427,4 @@ docker compose --env-file deploy\docker\.env `
 启动数据容器只会创建隔离服务和 named volumes，不会创建全部业务表、迁移现有数据、重建索引或切换应用后端。必须等待目标服务显示 `healthy`，再按照 [`deploy/docker/README.md`](deploy/docker/README.md) 显式执行迁移、索引重建和后端切换。
 
 应用栈和数据服务栈停止时都不要附加 `-v`。生产切换前还需要完成凭据轮换、备份恢复演练、HTTPS、访问控制以及现场运行验收。
+

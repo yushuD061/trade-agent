@@ -11,15 +11,19 @@ from pathlib import Path
 from typing import Any
 
 from agent.memory_runtime.compaction import SummaryFunction, plan_complete_turns
+from agent.context_budget import ConservativeTokenEstimator, TokenEstimator
 from privacy import sanitize_data
 from session.manager import SessionManager
 
 
 class BoundedSessionManager(SessionManager):
-    def __init__(self, sessions_dir: str, *, max_turns: int, summarizer: SummaryFunction):
+    def __init__(self, sessions_dir: str, *, max_turns: int, summarizer: SummaryFunction,
+                 token_budget: int | None = None, estimator: TokenEstimator | None = None):
         super().__init__(sessions_dir)
         self.max_turns = max_turns
         self.summarizer = summarizer
+        self.token_budget = token_budget
+        self.estimator = estimator or ConservativeTokenEstimator()
         self.archive_dir = Path(sessions_dir) / "archive"
         self.audit_dir = Path(sessions_dir) / "compaction_audit"
 
@@ -27,14 +31,16 @@ class BoundedSessionManager(SessionManager):
         original = self.get_history(session_key)
         replaced = False
         try:
-            plan = plan_complete_turns(original, self.max_turns)
+            plan = plan_complete_turns(
+                original, self.max_turns, self.token_budget, self.estimator,
+            )
             if not plan.needed:
-                return original
-            summary = await self.summarizer(list(plan.evicted))
-            if not summary.strip():
                 return original
             compaction_id = str(uuid.uuid4())
             self._append_archive(session_key, compaction_id, list(plan.evicted))
+            summary = await self.summarizer(list(plan.evicted))
+            if not summary.strip():
+                return original
             active = [{
                 "role": "system",
                 "content": f"[Bounded history summary]\n{summary.strip()}",
@@ -42,7 +48,11 @@ class BoundedSessionManager(SessionManager):
             }, *plan.retained]
             self.replace_history(session_key, active)
             replaced = True
-            self._append_audit(session_key, compaction_id, len(plan.evicted), len(plan.retained))
+            self._append_audit(
+                session_key, compaction_id, len(plan.evicted), len(plan.retained),
+                self.estimator.estimate_messages(list(plan.evicted)),
+                self.estimator.estimate_messages(active),
+            )
             return active
         except Exception:
             if replaced:
@@ -89,7 +99,8 @@ class BoundedSessionManager(SessionManager):
             os.fsync(handle.fileno())
 
     def _append_audit(
-        self, session_key: str, compaction_id: str, evicted: int, retained: int
+        self, session_key: str, compaction_id: str, evicted: int, retained: int,
+        evicted_tokens: int = 0, retained_tokens: int = 0,
     ) -> None:
         self.audit_dir.mkdir(parents=True, exist_ok=True)
         target = self.audit_dir / "events.jsonl"
@@ -98,6 +109,8 @@ class BoundedSessionManager(SessionManager):
             "session_key_hash": hashlib.sha256(session_key.encode()).hexdigest(),
             "evicted_count": evicted,
             "retained_count": retained,
+            "evicted_token_estimate": evicted_tokens,
+            "retained_token_estimate": retained_tokens,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         with target.open("a", encoding="utf-8") as handle:

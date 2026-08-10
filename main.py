@@ -36,6 +36,7 @@ from agent.tools.spawn import SpawnSubagentTool
 from agent.tools.mcp_server import MCPClientManager
 from agent.skills import SkillsLoader
 from agent.context import ContextBuilder
+from agent.context_budget import ContextBudget, ContextBudgetManager
 from agent.loop import AgentLoop
 from agent.customer_agent import CustomerAgent
 from session.manager import SessionManager
@@ -98,8 +99,36 @@ from gateway_coordination import coordinator_from_environment
 from agent.workflow import WorkflowService
 from agent.business.task_runtime_repository import TaskOwner, create_task_runtime_repository
 from agent.business.task_runtime_service import TaskRuntimeService, TaskRuntimeWorker
+from agent.business.email_reply_service import create_default_email_reply_service
 from agent.peer_coordination import WorkspacePeerCoordinator
 from agent.business.email_config import load_email_config
+
+
+def _context_budget(config, profile: str = "internal", model: str | None = None) -> ContextBudget:
+    prefix = "" if profile == "internal" else f"{profile}_"
+    profile_defaults = {
+        "internal": (16384, 4096, 2048),
+        "customer": (65536, 8192, 4096),
+        "peer": (32768, 4096, 4096),
+        "subagent": (65536, 8192, 4096),
+    }
+    default_window, default_output, default_margin = profile_defaults[profile]
+    selected_model = model or (
+        (getattr(config, "models", None) or {}).get("subagent", config.model)
+        if profile == "subagent" else config.model
+    )
+    capabilities = getattr(config, "model_capabilities", None) or {}
+    declared_window = int((capabilities.get(selected_model) or {}).get(
+        "context_window_tokens", 16384,
+    ))
+    configured_window = getattr(config, f"{prefix}context_window_tokens", default_window)
+    return ContextBudget(
+        context_window_tokens=min(configured_window, declared_window),
+        max_output_tokens=getattr(config, f"{prefix}max_output_tokens", default_output),
+        safety_margin_tokens=getattr(
+            config, f"{prefix}context_safety_margin_tokens", default_margin,
+        ),
+    )
 from agent.business.email_repository import EmailRepository
 from agent.business.email_notification import QQNotificationDispatcher
 from agent.business.email_ingestion import EmailIngestionService
@@ -231,8 +260,10 @@ def build_workspace_peer_agent(config, session_key: str) -> AgentLoop:
         raise ValueError("workspace peer requires a workspace_peer session key")
     if not config.api_key:
         raise RuntimeError("workspace_peer_provider_not_configured")
+    budget = _context_budget(config, "peer")
     provider = OpenAICompatProvider(
         api_key=config.api_key, base_url=config.base_url, model=config.model,
+        max_output_tokens=budget.max_output_tokens,
     )
     tools = ToolRegistry()
     tools.register(WorkspaceKnowledgeAnalysisTool())
@@ -256,6 +287,8 @@ def build_workspace_peer_agent(config, session_key: str) -> AgentLoop:
         max_iterations=min(config.max_iterations, 6),
         session_key=session_key,
         workflow_service=None,
+        context_budget_manager=ContextBudgetManager(budget),
+        max_output_tokens=budget.max_output_tokens,
     )
 
 
@@ -287,10 +320,12 @@ def build_customer_agent(config, session_key: str, peer_coordinator=None) -> Cus
     )
     memory_enabled = bool(getattr(config, "customer_memory_enabled", True))
 
+    budget = _context_budget(config, "customer")
     provider = OpenAICompatProvider(
         api_key=config.api_key,
         base_url=config.base_url,
         model=config.model,
+        max_output_tokens=budget.max_output_tokens,
     )
     public_memory_store = None
     if getattr(config, "customer_long_term_memory_enabled", False):
@@ -310,6 +345,7 @@ def build_customer_agent(config, session_key: str, peer_coordinator=None) -> Cus
             sessions_dir=session_dir,
             max_turns=config.memory_max_turns,
             summarizer=ProviderTurnSummarizer(provider, model=config.model),
+            token_budget=budget.max_input_tokens // 2,
         )
         customer_working_store = CustomerWorkingMemoryStore(
             os.path.join(config.workspace, config.customer_data_database_path)
@@ -332,7 +368,10 @@ def build_customer_agent(config, session_key: str, peer_coordinator=None) -> Cus
             long_term_store=customer_long_term_store,
             recall_top_k=config.memory_recall_top_k,
         )
-        memory_context_provider = StructuredWorkingMemoryContextProvider()
+        memory_context_provider = StructuredWorkingMemoryContextProvider(
+            working_memory_max_tokens=budget.working_memory_max_tokens,
+            long_term_memory_max_tokens=budget.long_term_memory_max_tokens,
+        )
 
         def memory_request_factory(key, request_id, message, history, trusted):
             account_id = str(trusted.get("account_id") or "")
@@ -375,6 +414,8 @@ def build_customer_agent(config, session_key: str, peer_coordinator=None) -> Cus
         peer_coordinator=peer_coordinator,
         memory_lifecycle=memory_lifecycle,
         memory_request_factory=memory_request_factory,
+        context_budget_manager=ContextBudgetManager(budget),
+        max_output_tokens=budget.max_output_tokens,
     )
     print(f"[{session_key}] 客户 Agent 已隔离启动：仅公开知识/产品只读工具，无 MCP、Skill 和内部记忆")
     return agent
@@ -414,10 +455,12 @@ def build_agent(config, session_key: str, mcp_manager: MCPClientManager = None,
         sys.exit(1)
 
     # 创建 LLM Provider
+    budget = _context_budget(config, "internal")
     provider = OpenAICompatProvider(
         api_key=config.api_key,
         base_url=config.base_url,
         model=config.model,
+        max_output_tokens=budget.max_output_tokens,
     )
 
     # 创建工具注册表并注册文件系统工具
@@ -467,16 +510,22 @@ def build_agent(config, session_key: str, mcp_manager: MCPClientManager = None,
         # 子 Agent 默认用 subagent 模型（更便宜）
         if model is None and config.models:
             model = config.models.get("subagent", config.model)
+        subagent_budget = _context_budget(config, "subagent", model or config.model)
         return OpenAICompatProvider(
             api_key=config.api_key,
             base_url=config.base_url,
-            model=model or config.model
+            model=model or config.model,
+            max_output_tokens=subagent_budget.max_output_tokens,
         )
 
     tools.register(SpawnSubagentTool(
         provider_factory=create_provider,
         tools_registry=tools,
         workspace=config.workspace,
+        context_budget=_context_budget(config, "subagent"),
+        context_budget_factory=lambda model=None: _context_budget(
+            config, "subagent", model,
+        ),
     ))
 
     # 注册 MCP 工具（如果有）
@@ -505,6 +554,7 @@ def build_agent(config, session_key: str, mcp_manager: MCPClientManager = None,
             sessions_dir=os.path.join(config.workspace, "workspace", "sessions"),
             max_turns=config.memory_max_turns,
             summarizer=ProviderTurnSummarizer(provider, model=config.model),
+            token_budget=budget.max_input_tokens // 2,
         )
         workspace_working_store = WorkspaceWorkingMemoryStore(
             os.path.join(config.workspace, "workspace", "memory", "workspace_memory.db")
@@ -517,7 +567,10 @@ def build_agent(config, session_key: str, mcp_manager: MCPClientManager = None,
             recall_top_k=config.memory_recall_top_k,
             auto_extract=config.workspace_memory_auto_extract_enabled,
         )
-        memory_context_provider = StructuredWorkingMemoryContextProvider()
+        memory_context_provider = StructuredWorkingMemoryContextProvider(
+            working_memory_max_tokens=budget.working_memory_max_tokens,
+            long_term_memory_max_tokens=budget.long_term_memory_max_tokens,
+        )
         memory_command_router = WorkspaceMemoryCommandRouter(
             workspace_runtime["service"], workspace_runtime["actor"],
             workspace_runtime["scope"], review_service=workspace_runtime["review"],
@@ -568,7 +621,7 @@ def build_agent(config, session_key: str, mcp_manager: MCPClientManager = None,
     consolidator = MemoryConsolidator(
         provider=provider,
         workspace=config.workspace,
-        token_budget=16000
+        token_budget=budget.max_input_tokens,
     )
 
     # 组装 AgentLoop
@@ -585,6 +638,8 @@ def build_agent(config, session_key: str, mcp_manager: MCPClientManager = None,
         memory_lifecycle=memory_lifecycle,
         memory_request_factory=memory_request_factory,
         memory_command_router=memory_command_router,
+        context_budget_manager=ContextBudgetManager(budget),
+        max_output_tokens=budget.max_output_tokens,
     )
 
     agent.consolidator = None if workspace_m2_enabled else consolidator
@@ -667,11 +722,14 @@ async def async_main() -> None:
     task_runtime_stop = None
     task_runtime_task = None
     workspace_task_owner = None
+    email_reply_service = None
     if config.task_runtime_enabled:
+        email_reply_service = create_default_email_reply_service()
         task_runtime_repository = create_task_runtime_repository()
         task_runtime_service = TaskRuntimeService(
             task_runtime_repository,
             artifact_root=os.path.join(config.workspace, "outputs", "task-runtime"),
+            published_email_template=email_reply_service.published_exists,
         )
         workspace_task_owner = TaskOwner(
             config.workspace_operator_tenant_id or "default",
@@ -757,7 +815,8 @@ async def async_main() -> None:
                                  pdf_ingestion=shared_pdf_ingestion,
                                  root_page="landing")
         channels.append(web_channel)
-        print(f"[启动] 已启用 Web 渠道: http://{config.web_host}:{config.web_port}")
+        web_display_host = "127.0.0.1" if config.web_host in {"0.0.0.0", "::"} else config.web_host
+        web_display_base = f"http://{web_display_host}:{config.web_port}"
     else:
         print("[启动] Web 渠道已禁用")
 
@@ -771,14 +830,13 @@ async def async_main() -> None:
             knowledge_pipeline=shared_knowledge_pipeline,
             pdf_ingestion=shared_pdf_ingestion,
             task_runtime_service=task_runtime_service,
+            email_reply_service=email_reply_service,
             workspace_task_owner=workspace_task_owner,
             channel_name="workspace_web", root_page="workspace",
         )
         channels.append(dedicated_workspace)
-        print(
-            f"[启动] 已启用独立工作空间: "
-            f"http://{config.workspace_web_host}:{config.workspace_web_port}"
-        )
+        workspace_display_host = "127.0.0.1" if config.workspace_web_host in {"0.0.0.0", "::"} else config.workspace_web_host
+        workspace_display_base = f"http://{workspace_display_host}:{config.workspace_web_port}"
 
     customer_memory_service = None
     if config.customer_portal_enabled:
@@ -828,12 +886,18 @@ async def async_main() -> None:
             task_runtime_service=task_runtime_service,
         )
         channels.append(customer_portal_channel)
-        print(
-            f"[启动] 已启用独立客户门户: "
-            f"http://{config.customer_portal_host}:{config.customer_portal_port}"
-        )
+        customer_display_host = "127.0.0.1" if config.customer_portal_host in {"0.0.0.0", "::"} else config.customer_portal_host
+        customer_display_base = f"http://{customer_display_host}:{config.customer_portal_port}"
     else:
         print("[启动] 独立客户门户已禁用")
+
+    # Keep the browser entrypoint banner concise and stable for local operators.
+    if config.web_enabled:
+        print(f"[启动] 官网: http://127.0.0.1:{config.web_port}/")
+    if config.customer_portal_enabled:
+        print(f"[启动] 客户门户: http://127.0.0.1:{config.customer_portal_port}/")
+    if config.workspace_web_enabled:
+        print(f"[启动] 工作空间: http://127.0.0.1:{config.workspace_web_port}/")
 
     memory_index_task = None
     workspace_memory_task = None

@@ -89,6 +89,7 @@ class LLMProvider(ABC):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         model: str | None = None,
+        max_output_tokens: int | None = None,
     ) -> LLMResponse:
         """
         发送对话请求并获取响应
@@ -99,6 +100,7 @@ class LLMProvider(ABC):
             tools: 工具定义列表，OpenAI function calling 格式
                 [{"type": "function", "function": {...}}]
             model: 指定使用的模型，None 时使用默认模型
+            max_output_tokens: 本次请求允许生成的最大 token 数
 
         Returns:
             LLMResponse: 标准化的 LLM 响应

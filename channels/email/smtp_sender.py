@@ -36,7 +36,8 @@ class SmtpSslSender:
         message["Message-ID"] = delivery["smtp_message_id"]
         if delivery.get("in_reply_to"):
             message["In-Reply-To"] = delivery["in_reply_to"]
-            message["References"] = delivery["in_reply_to"]
+            references = delivery.get("references") or [delivery["in_reply_to"]]
+            message["References"] = " ".join(dict.fromkeys(str(item) for item in references if item))
         message.set_content(delivery["body_snapshot"])
         client = None
         try:

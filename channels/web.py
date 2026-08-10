@@ -14,8 +14,8 @@ from typing import Any
 from urllib.parse import unquote
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response, WebSocket
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from bus import InboundMessage, MessageBus, OutboundMessage
@@ -59,8 +59,13 @@ from trade_rag.vector_runtime import ManagedVectorStore, vector_runtime_state
 from config import load_config
 from channels.trade_workbench_api import build_trade_workbench_router
 from channels.task_runtime_api import create_workspace_task_router
+from channels.email_reply_api import build_email_reply_router
+from channels.vue_frontend import FRONTEND_DIST_DIR, register_vue_frontend
+from agent.business.email_reply_service import EmailReplyService, create_default_email_reply_service
 from agent.business.task_runtime_repository import TaskOwner, TaskRuntimeError
 from agent.business.task_runtime_service import TaskRuntimeService
+from agent.business.archive_service import ArchiveService
+from channels.archive_api import build_archive_router
 
 
 def _is_loopback_bind(host: str) -> bool:
@@ -97,6 +102,7 @@ class WebChannel(Channel):
                  pdf_ingestion: PdfIngestionCoordinator | None = None,
                  workspace_memory_router=None,
                  task_runtime_service: TaskRuntimeService | None = None,
+                 email_reply_service: EmailReplyService | None = None,
                  workspace_task_owner: TaskOwner | None = None, *, channel_name: str = "web",
                  root_page: str = "workspace"):
         """初始化 Web 渠道。
@@ -127,7 +133,12 @@ class WebChannel(Channel):
         self._workflow_service = workflow_service or WorkflowService()
         self._workflow_service.subscribe(self._broadcast_workflow_event)
         self._task_runtime_service = task_runtime_service
+        self._email_reply_service = email_reply_service
         self._workspace_task_owner = workspace_task_owner
+        self._archive_service = (ArchiveService(self._conversation_service, task_runtime_service,
+                                                 workspace_task_owner)
+                                 if task_runtime_service is not None and workspace_task_owner is not None
+                                 else None)
         if self._task_runtime_service is not None:
             self._task_runtime_service.subscribe(self._broadcast_task_event)
         config = load_config()
@@ -138,6 +149,9 @@ class WebChannel(Channel):
         self._customer_portal_host = config.customer_portal_host
         self._customer_portal_port = config.customer_portal_port
         self._customer_portal_public_url = config.customer_portal_public_url
+        self._marketing_portal_enabled = config.web_enabled
+        self._marketing_portal_host = config.web_host
+        self._marketing_portal_port = config.web_port
         self._email_admin_token = config.email_admin_token if email_admin_token is None else email_admin_token
         origins = (config.email_admin_allowed_origins if email_admin_allowed_origins is None
                    else email_admin_allowed_origins)
@@ -177,14 +191,13 @@ class WebChannel(Channel):
         # 注册路由
         self._register_routes()
 
-        print(f"[WebChannel] 正在启动 Web 服务: http://{self.host}:{self.port}")
-
         # 使用 uvicorn.Server.serve() 启动（异步方式，不阻塞事件循环）
         config = uvicorn.Config(
             self._app,
             host=self.host,
             port=self.port,
-            log_level="info",
+            # The canonical local entrypoint URLs are printed once by main.py.
+            log_level="warning",
         )
         self._server = uvicorn.Server(config)
         await self._server.serve()
@@ -208,6 +221,7 @@ class WebChannel(Channel):
         static_dir = ui_dir / "static"
         if static_dir.exists():
             self._app.mount("/static", StaticFiles(directory=static_dir), name="static")
+        register_vue_frontend(self._app)
         if self._workspace_memory_router is not None:
             self._app.include_router(self._workspace_memory_router)
         if self.root_page == "workspace" and _is_loopback_bind(self.host):
@@ -217,31 +231,71 @@ class WebChannel(Channel):
                 self._app.include_router(create_workspace_task_router(
                     self._task_runtime_service, self._workspace_task_owner,
                     conversation_guard=self._conversation_service.get))
+                if self._archive_service is not None:
+                    self._app.include_router(build_archive_router(self._archive_service))
+            if self._email_reply_service is None:
+                self._email_reply_service = create_default_email_reply_service()
+            self._app.include_router(build_email_reply_router(
+                self._email_reply_service, admin_token=self._email_admin_token,
+                allowed_origins=self._email_admin_allowed_origins))
 
         # GET / -> 返回 index.html
         @self._app.get("/")
         async def index():
             """返回 Web UI 页面。"""
-            index_path = ui_dir / (
-                "landing.html" if self.root_page == "landing" else "index.html"
+            page = FRONTEND_DIST_DIR / (
+                "marketing.html" if self.root_page == "landing" else "workspace.html"
             )
-            if index_path.exists():
-                return FileResponse(index_path, media_type="text/html")
-            else:
-                return HTMLResponse(content="<h1>landing.html not found</h1>")
+            if page.exists():
+                return FileResponse(page, media_type="text/html")
+            return HTMLResponse(content="<h1>vue_frontend_not_built</h1>", status_code=404)
 
         @self._app.get("/workspace")
         async def workspace():
+            page = FRONTEND_DIST_DIR / "workspace.html"
+            return FileResponse(page, media_type="text/html") if page.exists() else HTMLResponse("<h1>vue_frontend_not_built</h1>", status_code=404)
+
+        @self._app.get("/workspace-legacy")
+        async def workspace_legacy():
             page = ui_dir / "index.html"
             return FileResponse(page, media_type="text/html") if page.exists() else HTMLResponse("<h1>index.html not found</h1>", status_code=404)
 
+        @self._app.get("/official")
+        async def official_site():
+            page = FRONTEND_DIST_DIR / "marketing.html"
+            return FileResponse(page, media_type="text/html") if page.exists() else HTMLResponse("<h1>landing.html not found</h1>", status_code=404)
+
+        @self._app.get("/official-legacy")
+        async def official_legacy():
+            page = ui_dir / "landing.html"
+            return FileResponse(page, media_type="text/html") if page.exists() else HTMLResponse("<h1>landing.html not found</h1>", status_code=404)
+
         @self._app.get("/customer")
-        async def customer_portal():
+        async def customer_portal(request: Request):
+            if self._customer_portal_enabled:
+                if self._customer_portal_public_url:
+                    customer_url = self._customer_portal_public_url
+                else:
+                    customer_host = self._customer_portal_host
+                    if customer_host in {"0.0.0.0", "::", ""}:
+                        customer_host = request.url.hostname or "127.0.0.1"
+                    customer_url = f"{request.url.scheme}://{customer_host}:{self._customer_portal_port}"
+                return RedirectResponse(f"{customer_url}/", status_code=307)
+            page = FRONTEND_DIST_DIR / "customer.html"
+            return FileResponse(page, media_type="text/html") if page.exists() else HTMLResponse("<h1>vue_frontend_not_built</h1>", status_code=404)
+
+        @self._app.get("/customer-legacy")
+        async def customer_legacy():
             page = ui_dir / "customer.html"
             return FileResponse(page, media_type="text/html") if page.exists() else HTMLResponse("<h1>customer.html not found</h1>", status_code=404)
 
         @self._app.get("/product")
         async def product_page():
+            page = FRONTEND_DIST_DIR / "marketing.html"
+            return FileResponse(page, media_type="text/html") if page.exists() else HTMLResponse("<h1>vue_frontend_not_built</h1>", status_code=404)
+
+        @self._app.get("/product-legacy")
+        async def product_legacy():
             page = ui_dir / "product.html"
             return FileResponse(page, media_type="text/html") if page.exists() else HTMLResponse("<h1>product.html not found</h1>", status_code=404)
 
@@ -254,9 +308,20 @@ class WebChannel(Channel):
                 if host in {"0.0.0.0", "::", ""}:
                     host = request.url.hostname or "127.0.0.1"
                 customer_url = f"{request.url.scheme}://{host}:{self._customer_portal_port}"
+            if self.root_page == "workspace":
+                marketing_url = str(request.url_for("official_site"))
+            else:
+                marketing_host = self._marketing_portal_host
+                if marketing_host in {"0.0.0.0", "::", ""}:
+                    marketing_host = request.url.hostname or "127.0.0.1"
+                marketing_url = f"{request.url.scheme}://{marketing_host}:{self._marketing_portal_port}"
             return {
                 "customer_portal_enabled": self._customer_portal_enabled,
                 "customer_portal_url": customer_url if self._customer_portal_enabled else None,
+                "marketing_portal_enabled": (
+                    self._marketing_portal_enabled or self.root_page == "workspace"
+                ),
+                "marketing_portal_url": marketing_url if self._marketing_portal_enabled else None,
             }
 
         async def bounded_upload(request: Request, max_bytes: int) -> bytes:
@@ -283,6 +348,7 @@ class WebChannel(Channel):
                 "conversation_id": item.conversation_id, "owner_id": item.owner_id,
                 "title": item.title, "channel": item.channel, "created_at": item.created_at,
                 "updated_at": item.updated_at, "deleted_at": item.deleted_at, "version": item.version,
+                "etag": f'"conversation-{item.conversation_id}-{item.version}"',
             }
 
         def conversation_error(exc: ConversationError):
@@ -683,10 +749,21 @@ class WebChannel(Channel):
                 conversation_error(exc)
 
         @self._app.delete("/api/conversations/{conversation_id}")
-        async def delete_conversation(conversation_id: str):
+        async def delete_conversation(conversation_id: str, idempotency_key: str | None = Header(None),
+                                      if_match: str | None = Header(None)):
             require_feature(self._multi_conversation_enabled, "multi_conversation_disabled")
             try:
-                item = self._conversation_service.delete(conversation_id)
+                if self._archive_service is None:
+                    item = self._conversation_service.delete(conversation_id)
+                else:
+                    if not idempotency_key:
+                        raise HTTPException(400, detail="archive_idempotency_key_required")
+                    self._task_runtime_service.repository.archive_idempotent(
+                        f"conversation:{conversation_id}:archive", idempotency_key,
+                        {"conversation_id": conversation_id, "etag": if_match},
+                        lambda: self._archive_service.archive_conversation(
+                            conversation_id, if_match, "local"))
+                    item = self._conversation_service.get(conversation_id, include_deleted=True)
                 for client_id, bound_id in list(self._bindings.items()):
                     if bound_id == item.conversation_id:
                         self._bindings.pop(client_id, None)
@@ -697,14 +774,28 @@ class WebChannel(Channel):
                 return conversation_payload(item)
             except ConversationError as exc:
                 conversation_error(exc)
+            except TaskRuntimeError as exc:
+                raise HTTPException(exc.status_code, detail=exc.code) from None
 
         @self._app.post("/api/conversations/{conversation_id}/restore")
-        async def restore_conversation(conversation_id: str):
+        async def restore_conversation(conversation_id: str, idempotency_key: str | None = Header(None),
+                                       if_match: str | None = Header(None)):
             require_feature(self._multi_conversation_enabled, "multi_conversation_disabled")
             try:
-                return conversation_payload(self._conversation_service.restore(conversation_id))
+                if self._archive_service is None:
+                    return conversation_payload(self._conversation_service.restore(conversation_id))
+                if not idempotency_key:
+                    raise HTTPException(400, detail="archive_idempotency_key_required")
+                self._task_runtime_service.repository.archive_idempotent(
+                    f"conversation:{conversation_id}:restore", idempotency_key,
+                    {"conversation_id": conversation_id, "etag": if_match},
+                    lambda: self._archive_service.restore_conversation(
+                        conversation_id, if_match, "local"))
+                return conversation_payload(self._conversation_service.get(conversation_id))
             except ConversationError as exc:
                 conversation_error(exc)
+            except TaskRuntimeError as exc:
+                raise HTTPException(exc.status_code, detail=exc.code) from None
 
         def workflow_error(exc: WorkflowError):
             raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc

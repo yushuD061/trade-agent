@@ -154,6 +154,58 @@ class MySQLWorkspaceConversationService(_MySQLBase):
             raise ConversationError("conversation_not_deleted", 409)
         return self._update(conversation_id, status="active", deleted_at=None)
 
+    def list_archived(self, *, search: str = "", offset: int = 0,
+                      limit: int = 50) -> tuple[list[Conversation], int]:
+        clauses = ["tenant_id=''", "account_id=''", "owner_id='local'", "channel='web'",
+                   "status='deleted'"]
+        params: list[Any] = []
+        if search.strip():
+            clauses.append("title LIKE %s")
+            params.append(f"%{search.strip()}%")
+        where = " AND ".join(clauses)
+        with self._tx() as cur:
+            cur.execute(f"SELECT COUNT(*) AS total FROM runtime_conversation WHERE {where}", params)
+            total = int(cur.fetchone()["total"])
+            cur.execute(f"SELECT * FROM runtime_conversation WHERE {where} "
+                        "ORDER BY deleted_at DESC,conversation_id DESC LIMIT %s OFFSET %s",
+                        params + [limit, offset])
+            rows = cur.fetchall()
+        return [self._item(row) for row in rows], total
+
+    def purge_metadata(self, conversation_id: str, expected_etag: str | None) -> Conversation:
+        item = self.get(conversation_id, include_deleted=True)
+        if item.deleted_at is None:
+            raise ConversationError("conversation_not_archived", 409)
+        if not expected_etag:
+            raise ConversationError("archive_precondition_required", 428)
+        if expected_etag != f'"conversation-{item.conversation_id}-{item.version}"':
+            raise ConversationError("archive_version_conflict", 412)
+        with self._tx() as cur:
+            cur.execute("DELETE FROM runtime_conversation WHERE conversation_id=%s AND status='deleted'",
+                        (conversation_id,))
+            if cur.rowcount != 1:
+                raise ConversationError("archive_version_conflict", 412)
+        return item
+
+    def restore_metadata(self, item: Conversation) -> None:
+        with self._tx() as cur:
+            cur.execute("SELECT 1 FROM runtime_conversation WHERE conversation_id=%s", (item.conversation_id,))
+            if cur.fetchone() is not None:
+                return
+            cur.execute("""INSERT INTO runtime_conversation
+                (conversation_id,tenant_id,account_id,owner_id,channel,title,status,message_file,
+                 created_at,updated_at,deleted_at,version)
+                VALUES (%s,'','','local','web',%s,'deleted',%s,%s,%s,%s,%s)""",
+                (item.conversation_id, item.title, item.message_file, item.created_at,
+                 item.updated_at, item.deleted_at, item.version))
+
+    def message_path(self, conversation_id: str) -> Path:
+        item = self.get(conversation_id, include_deleted=True)
+        path = (self.sessions_dir / item.message_file).resolve()
+        if self.sessions_dir.resolve() not in path.parents:
+            raise ConversationError("conversation_messages_unavailable", 500)
+        return path
+
     def messages(self, conversation_id: str, *, offset: int = 0,
                  limit: int = 100) -> tuple[list[dict[str, Any]], int]:
         item = self.get(conversation_id)

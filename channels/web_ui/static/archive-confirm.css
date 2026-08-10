@@ -1,0 +1,3 @@
+.archive-confirm-check{display:flex!important;align-items:center;gap:9px;padding:11px;border:1px solid #fecaca;border-radius:10px;background:#fff1f2;color:#991b1b}
+.archive-confirm-check input{width:18px;height:18px;padding:0}
+.archive-dialog button:disabled{opacity:.45;cursor:not-allowed}

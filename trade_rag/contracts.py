@@ -258,6 +258,16 @@ class SearchResult:
     parent: ParentChunk | None = None
 
 @dataclass(frozen=True)
+class RetrievalTrace:
+    """Server-side retrieval details used by generation and offline evaluation."""
+    route: str
+    status: str
+    queries: tuple[str, ...] = ()
+    results: tuple[SearchResult, ...] = ()
+    rerank_status: str = "not_called"
+    retrieval_mode: str = "unavailable"
+
+@dataclass(frozen=True)
 class Citation:
     document_id: str
     version: int

@@ -1,5 +1,6 @@
 fastapi==0.136.1
 argon2-cffi==25.1.0
+beautifulsoup4==4.15.0
 httpx==0.28.1
 jsonschema==4.25.1
 lark-oapi==1.6.4

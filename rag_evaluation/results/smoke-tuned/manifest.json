@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "dataset": "E:\\agent\\nanoclaw\\rag_evaluation\\datasets\\ragas_1000.jsonl",
+  "dataset_sha256": "5aa88888247e7ee85bbe14c492f1a8dd7d20758cbfedff14338932e99c88ed4f",
+  "dataset_rows": 1000,
+  "selected_rows": 3,
+  "top_k": 5,
+  "rerank": true
+}

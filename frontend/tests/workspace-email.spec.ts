@@ -1,0 +1,17 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError, type ApiClient } from '@/shared/api'
+import { createEmailAdminAuth } from '@/apps/workspace/modules/email/auth'
+import { createEmailApi } from '@/apps/workspace/modules/email/api'
+import { useEmailStore } from '@/apps/workspace/modules/email/store'
+
+const response = <T>(data:T, headers:HeadersInit={}) => ({data,headers:new Headers(headers),status:200,response:new Response()})
+
+describe('email admin infrastructure',()=>{
+  beforeEach(()=>{setActivePinia(createPinia());localStorage.clear();sessionStorage.clear()})
+  it('keeps the bearer token only in memory and clears it on pagehide',()=>{const auth=createEmailAdminAuth(window);auth.setToken('secret-token');expect(new Headers(auth.headers()).get('authorization')).toBe('Bearer secret-token');expect(JSON.stringify(localStorage)).not.toContain('secret-token');window.dispatchEvent(new Event('pagehide'));expect(new Headers(auth.headers()).has('authorization')).toBe(false);auth.dispose()})
+  it('preserves inbound ETag and confirm concurrency headers',async()=>{const json=vi.fn(async(path:string)=>path.endsWith('/7')?response({email_id:7},{ETag:'"email-7-review-2"'}):response({status:'confirmed'}));const auth=createEmailAdminAuth(window);const api=createEmailApi({json} as unknown as ApiClient,auth,vi.fn());expect((await api.inboundDetail(7)).etag).toBe('"email-7-review-2"');await api.confirmInbound(7,{country:'DE'},'"email-7-review-2"','confirm-key');const calls=json.mock.calls as unknown as Array<[string,{headers:Headers}]>;const options=calls[1][1];expect(options.headers.get('if-match')).toBe('"email-7-review-2"');expect(options.headers.get('idempotency-key')).toBe('confirm-key');auth.dispose()})
+  it('uses content hash and idempotency for template mutations but no invented headers for approvals',async()=>{const json=vi.fn(async()=>response({}));const auth=createEmailAdminAuth(window);const api=createEmailApi({json} as unknown as ApiClient,auth,vi.fn());await api.templateAction('tpl','publish','hash-v1','key-v1');const calls=json.mock.calls as unknown as Array<[string,{headers:Headers}]>;let options=calls[0][1];expect(options.headers.get('if-match')).toBe('hash-v1');expect(options.headers.get('idempotency-key')).toBe('key-v1');await api.decideApproval(2,'approve','ok');options=calls[1][1];expect(options.headers.has('if-match')).toBe(false);expect(options.headers.has('idempotency-key')).toBe(false);auth.dispose()})
+  it('clears auth and locks the UI after unauthorized response',async()=>{const raw=new Response(JSON.stringify({detail:'email_admin_unauthorized'}),{status:401});const json=vi.fn(async()=>{throw new ApiError(raw,{detail:'email_admin_unauthorized'},'email_admin_unauthorized','email_admin_unauthorized')});const auth=createEmailAdminAuth(window);auth.setToken('secret');const locked=vi.fn();const api=createEmailApi({json} as unknown as ApiClient,auth,locked);await expect(api.accounts()).rejects.toMatchObject({status:401});expect(locked).toHaveBeenCalledOnce();expect(auth.token).toBe('');auth.dispose()})
+  it('invalidates inbound preview whenever fields change and requires confirmable preview',()=>{const store=useEmailStore();store.detail={email_id:1};store.preview={confirmable:true};store.setReviewPayload({country:'DE'});expect(store.preview).toBeNull();expect(store.$state).not.toHaveProperty('token')})
+})

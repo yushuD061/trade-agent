@@ -13,6 +13,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
 from bus import InboundMessage, MessageBus, OutboundMessage
 from channels.base import Channel
@@ -35,6 +36,7 @@ from session.customer_conversation import (
     CustomerConversationRepository,
     CustomerOwner,
 )
+from channels.vue_frontend import FRONTEND_DIST_DIR
 
 
 def create_app() -> FastAPI:
@@ -98,6 +100,7 @@ class CustomerPortalChannel(Channel):
 
     def create_app(self) -> FastAPI:
         ui_dir = Path(__file__).parent / "web_ui"
+        vue_dist = FRONTEND_DIST_DIR
         app = FastAPI(title="NanoClaw Customer Portal")
         # The marketing homepage is served by the workspace port while account
         # registration remains isolated on the customer portal port.
@@ -118,6 +121,8 @@ class CustomerPortalChannel(Channel):
                 app.include_router(create_customer_memory_router(
                     self._identity_service, self._memory_service,
                 ))
+        if vue_dist.exists():
+            app.mount("/vue-static", StaticFiles(directory=vue_dist), name="customer-vue-static")
             if self._task_runtime_service is not None:
                 app.include_router(create_customer_task_router(
                     self._task_runtime_service, self._identity_service,
@@ -141,7 +146,7 @@ class CustomerPortalChannel(Channel):
                 headers={"Cache-Control": "no-cache, must-revalidate"},
             )
 
-        async def portal_page(request: Request):
+        async def legacy_portal_page(request: Request):
             page = ui_dir / "customer.html"
             if page.exists():
                 response = FileResponse(
@@ -160,18 +165,37 @@ class CustomerPortalChannel(Channel):
                 return response
             return HTMLResponse("<h1>customer.html not found</h1>", status_code=404)
 
+        async def portal_page(request: Request):
+            page = vue_dist / "customer.html"
+            if not page.exists():
+                return HTMLResponse("<h1>vue_frontend_not_built</h1>", status_code=404)
+            response = FileResponse(
+                page, media_type="text/html",
+                headers={"Cache-Control": "no-cache, must-revalidate"},
+            )
+            if (not self._auth_enabled
+                    and self._customer_id(request.cookies.get(AUTH_COOKIE)) is None):
+                response.set_cookie(
+                    AUTH_COOKIE, self._sign_customer_id(str(uuid.uuid4())),
+                    httponly=True, samesite="lax", secure=request.url.scheme == "https",
+                )
+            return response
+
         app.add_api_route("/", portal_page, methods=["GET"])
         app.add_api_route("/customer", portal_page, methods=["GET"])
+        app.add_api_route("/customer-legacy", legacy_portal_page, methods=["GET"])
 
         async def product_page():
-            page = ui_dir / "product.html"
-            return FileResponse(page, media_type="text/html") if page.exists() else HTMLResponse("<h1>product.html not found</h1>", status_code=404)
+            page = vue_dist / "marketing.html"
+            return FileResponse(page, media_type="text/html") if page.exists() else HTMLResponse("<h1>vue_frontend_not_built</h1>", status_code=404)
 
         app.add_api_route("/product", product_page, methods=["GET"])
 
-        @app.get("/health")
-        async def health():
-            return {"status": "ok", "service": "customer_portal"}
+        async def legacy_product_page():
+            page = ui_dir / "product.html"
+            return FileResponse(page, media_type="text/html") if page.exists() else HTMLResponse("<h1>product.html not found</h1>", status_code=404)
+
+        app.add_api_route("/product-legacy", legacy_product_page, methods=["GET"])
 
         @app.get("/api/public/config")
         async def public_config():
@@ -341,9 +365,9 @@ class CustomerPortalChannel(Channel):
 
     async def start(self) -> None:
         self._app = self.create_app()
-        config = uvicorn.Config(self._app, host=self.host, port=self.port, log_level="info")
+        # The canonical local entrypoint URLs are printed once by main.py.
+        config = uvicorn.Config(self._app, host=self.host, port=self.port, log_level="warning")
         self._server = uvicorn.Server(config)
-        print(f"[CustomerPortal] 正在启动客户门户: http://{self.host}:{self.port}")
         await self._server.serve()
 
     async def send(self, message: OutboundMessage) -> None:

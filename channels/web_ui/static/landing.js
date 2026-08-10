@@ -44,7 +44,11 @@
     if (!config.customer_portal_enabled || !config.customer_portal_url) throw new Error('客户门户当前未启用');
     return config.customer_portal_url.replace(/\/$/, '');
   };
-  portal().then((origin) => document.querySelectorAll('a[href="/customer"]').forEach((link) => { link.href = `${origin}/`; })).catch(() => {});
+  portal().then((origin) => document.querySelectorAll('a[href="/customer"]').forEach((link) => { link.href = `${origin}/`; })).catch(() => {
+    document.querySelectorAll('a[href="/customer"]').forEach((link) => { link.hidden = true; link.setAttribute('aria-hidden', 'true'); });
+    const trial = document.querySelector('#trial');
+    if (trial) { trial.hidden = true; trial.setAttribute('aria-hidden', 'true'); }
+  });
   const csrf = async (origin) => {
     const response = await fetch(`${origin}/api/customer/auth/session`, { credentials: 'include' });
     if (!response.ok) throw new Error('无法连接客户注册服务');

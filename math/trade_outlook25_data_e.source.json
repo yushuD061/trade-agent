@@ -1,0 +1,12 @@
+{
+  "publisher": "World Trade Organization (WTO)",
+  "title": "Global Trade Outlook and Statistics 2025 - data workbook",
+  "source_url": "https://www.wto.org/english/res_e/booksp_e/trade_outlook25_data_e.xlsx",
+  "landing_page": "https://www.wto.org/english/res_e/statis_e/trade_data_e.htm",
+  "downloaded_at": "2026-08-04",
+  "sha256": "7434E19EB4163077F4499F4E6E368D2B9614F9ED16F0193A10D20231D21B1622",
+  "format": "xlsx",
+  "sheet_count": 28,
+  "usage_note": "WTO permits personal or classroom copying with full citation and copyright notice; commercial redistribution or reposting may require prior permission.",
+  "purpose": "Public multi-sheet foreign-trade sample for Excel-to-HTML analysis workflow testing."
+}

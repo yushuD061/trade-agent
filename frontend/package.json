@@ -1,0 +1,41 @@
+{
+  "name": "nanoclaw-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:workspace": "vite --open /workspace.html",
+    "dev:customer": "vite --open /customer.html",
+    "dev:marketing": "vite --open /marketing.html",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "pretest:e2e": "npm run build",
+    "test:e2e": "playwright test",
+    "test:e2e:headed": "playwright test --headed",
+    "build": "vue-tsc --noEmit && vite build",
+    "audit:customer": "node scripts/audit-customer-build.mjs",
+    "test:build": "npm run build && node scripts/verify-build.mjs && npm run audit:customer"
+  },
+  "dependencies": {
+    "dompurify": "3.2.6",
+    "lucide-vue-next": "0.468.0",
+    "markdown-it": "14.1.0",
+    "pinia": "3.0.3",
+    "vue": "3.5.18",
+    "vue-i18n": "11.1.11",
+    "vue-router": "4.5.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.54.2",
+    "@types/markdown-it": "14.1.2",
+    "@types/node": "24.1.0",
+    "@vitejs/plugin-vue": "6.0.1",
+    "@vue/test-utils": "2.4.6",
+    "jsdom": "26.1.0",
+    "typescript": "5.8.3",
+    "vite": "7.0.6",
+    "vitest": "3.2.4",
+    "vue-tsc": "3.0.3"
+  }
+}

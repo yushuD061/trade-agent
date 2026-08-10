@@ -1,4 +1,15 @@
-FROM python:3.11.9-slim-bookworm
+FROM node:22-bookworm-slim AS frontend-build
+
+WORKDIR /frontend
+
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+
+COPY frontend/ ./
+RUN npm run test:build
+
+
+FROM python:3.11.9-slim-bookworm AS runtime
 
 ARG UV_VERSION=0.11.28
 
@@ -30,12 +41,12 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY --chown=nanoclaw:nanoclaw . .
+COPY --from=frontend-build --chown=nanoclaw:nanoclaw /frontend/dist /app/frontend/dist
 RUN mkdir -p /app/workspace /app/data \
     && chown -R nanoclaw:nanoclaw /app/workspace /app/data
 
 USER 10001:10001
 
-EXPOSE 8765 8766 8767
+EXPOSE 8765 8766 8687
 
 CMD ["/app/.venv/bin/python", "main.py"]
-

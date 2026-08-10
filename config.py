@@ -70,8 +70,21 @@ class NanoClawConfig:
     base_url: str = "https://api.siliconflow.cn/v1"
     model: str = "Pro/moonshotai/Kimi-K2.5"
     models: dict = None  # {"main": "...", "subagent": "...", "cheap": "..."}
+    model_capabilities: dict = None
     workspace: str = "."
     max_iterations: int = 32
+    context_window_tokens: int = 16384
+    max_output_tokens: int = 4096
+    context_safety_margin_tokens: int = 2048
+    customer_context_window_tokens: int = 65536
+    customer_max_output_tokens: int = 8192
+    customer_context_safety_margin_tokens: int = 4096
+    peer_context_window_tokens: int = 32768
+    peer_max_output_tokens: int = 4096
+    peer_context_safety_margin_tokens: int = 4096
+    subagent_context_window_tokens: int = 65536
+    subagent_max_output_tokens: int = 8192
+    subagent_context_safety_margin_tokens: int = 4096
     identity_file: str = "identity.md"
     customer_identity_file: str = "customer_identity.md"
     customer_session_dir: str = "workspace/customer_sessions"
@@ -122,7 +135,7 @@ class NanoClawConfig:
     peer_memory_ttl_hours: int = 24
     memory_deletion_sla_hours: int = 72
     memory_backup_enabled: bool = False
-    memory_max_turns: int = 10
+    memory_max_turns: int = 30
     memory_recall_top_k: int = 3
     # 飞书配置
     feishu_app_id: str = ""
@@ -137,7 +150,7 @@ class NanoClawConfig:
     workspace_web_enabled: bool = False
     workspace_web_host: str = "127.0.0.1"
     workspace_web_port: int = 8767
-    customer_portal_enabled: bool = True
+    customer_portal_enabled: bool = False
     customer_portal_host: str = ""
     customer_portal_port: int = 8766
     customer_portal_public_url: str = ""
@@ -202,6 +215,19 @@ def load_config(config_path: str = "config.json") -> NanoClawConfig:
                 # 如果没有单独的 model 字段，用 models.main
                 if "model" not in data and "main" in config.models:
                     config.model = config.models["main"]
+            if "model_capabilities" in data:
+                config.model_capabilities = data["model_capabilities"]
+            context_config = data.get("context", {})
+            for key in (
+                "context_window_tokens", "max_output_tokens",
+                "context_safety_margin_tokens", "customer_context_window_tokens",
+                "customer_max_output_tokens", "customer_context_safety_margin_tokens",
+                "peer_context_window_tokens", "peer_max_output_tokens",
+                "peer_context_safety_margin_tokens", "subagent_context_window_tokens",
+                "subagent_max_output_tokens", "subagent_context_safety_margin_tokens",
+            ):
+                if key in context_config:
+                    setattr(config, key, int(context_config[key]))
             # 加载 Web 配置
             web = data.get("web", {})
             if "enabled" in web:
@@ -483,6 +509,21 @@ def load_config(config_path: str = "config.json") -> NanoClawConfig:
         config.memory_deletion_sla_hours = int(os.environ.get(
             "NANOCLAW_MEMORY_DELETION_SLA_HOURS", config.memory_deletion_sla_hours,
         ))
+        for env_name, attr in (
+            ("NANOCLAW_CONTEXT_WINDOW_TOKENS", "context_window_tokens"),
+            ("NANOCLAW_MAX_OUTPUT_TOKENS", "max_output_tokens"),
+            ("NANOCLAW_CONTEXT_SAFETY_MARGIN_TOKENS", "context_safety_margin_tokens"),
+            ("NANOCLAW_CUSTOMER_CONTEXT_WINDOW_TOKENS", "customer_context_window_tokens"),
+            ("NANOCLAW_CUSTOMER_MAX_OUTPUT_TOKENS", "customer_max_output_tokens"),
+            ("NANOCLAW_CUSTOMER_CONTEXT_SAFETY_MARGIN_TOKENS", "customer_context_safety_margin_tokens"),
+            ("NANOCLAW_PEER_CONTEXT_WINDOW_TOKENS", "peer_context_window_tokens"),
+            ("NANOCLAW_PEER_MAX_OUTPUT_TOKENS", "peer_max_output_tokens"),
+            ("NANOCLAW_PEER_CONTEXT_SAFETY_MARGIN_TOKENS", "peer_context_safety_margin_tokens"),
+            ("NANOCLAW_SUBAGENT_CONTEXT_WINDOW_TOKENS", "subagent_context_window_tokens"),
+            ("NANOCLAW_SUBAGENT_MAX_OUTPUT_TOKENS", "subagent_max_output_tokens"),
+            ("NANOCLAW_SUBAGENT_CONTEXT_SAFETY_MARGIN_TOKENS", "subagent_context_safety_margin_tokens"),
+        ):
+            setattr(config, attr, int(os.environ.get(env_name, getattr(config, attr))))
     except ValueError as exc:
         raise ValueError("memory runtime numeric settings must be integers") from exc
     try:
@@ -526,6 +567,26 @@ def load_config(config_path: str = "config.json") -> NanoClawConfig:
         config.memory_deletion_sla_hours,
     ) < 1:
         raise ValueError("memory runtime numeric settings must be positive")
+    for prefix in ("", "customer_", "peer_", "subagent_"):
+        window = getattr(config, f"{prefix}context_window_tokens")
+        output = getattr(config, f"{prefix}max_output_tokens")
+        margin = getattr(config, f"{prefix}context_safety_margin_tokens")
+        if min(window, output, margin) < 1:
+            raise ValueError("context budget values must be positive")
+        if output + margin >= window:
+            raise ValueError("context output reserve and safety margin exceed the window")
+
+    capabilities = config.model_capabilities or {}
+    declared_window = int((capabilities.get(config.model) or {}).get(
+        "context_window_tokens", 16384,
+    ))
+    if config.context_window_tokens > declared_window:
+        raise ValueError("configured context window exceeds declared model capability")
+    declared_output = int((capabilities.get(config.model) or {}).get(
+        "max_output_tokens", 4096,
+    ))
+    if config.max_output_tokens > declared_output:
+        raise ValueError("configured max output exceeds declared model capability")
     if min(
         config.workspace_memory_semantic_half_life_days,
         config.workspace_memory_episodic_half_life_days,

@@ -14,7 +14,13 @@ from agent.business.task_runtime_repository import (
     TaskOwner,
     TaskRuntimeError,
     TaskRuntimeRepository,
+    content_hash,
 )
+from agent.business.task_templates import (
+    RUN_MODES, TEMPLATE_ID, TEMPLATE_VERSION, plan_for_mode, public_templates,
+)
+from agent.business.task_field_review import FIELD_REVIEW_VERSION, public_field_contract
+from config import load_config
 from agent.tools.calculate_quote import calculate_quote_impl
 from agent.tools.check_inventory import check_inventory_impl
 from agent.tools.search_product import search_product_catalog_impl
@@ -72,6 +78,11 @@ TRADE_INTENT = re.compile(
 SKU_RE = re.compile(r"\b[A-Z]{2,}[A-Z0-9-]*-\d+[A-Z0-9-]*\b", re.I)
 QUANTITY_RE = re.compile(
     r"(?:数量|qty|quantity|menge)\s*(?:改为|为|is|to|[:=])?\s*([0-9][0-9,]*)", re.I)
+QUANTITY_UNIT_RE = re.compile(
+    r"(?:数量|qty|quantity|menge)?\s*(?:改为|为|is|to|[:=])?\s*"
+    r"([0-9][0-9,]*)\s*(pcs|pieces|units|sets|cartons|boxes|kg|tons?|个|件|套|条|台|箱)\b",
+    re.I,
+)
 LOOSE_QUANTITY_RE = re.compile(
     r"\b([0-9][0-9,]*)\s*(?:pcs|pieces|units|sets|个|件|套|条|台|箱)\b", re.I)
 DESTINATION_RE = re.compile(
@@ -91,10 +102,16 @@ INCOTERM_DESTINATION_RE = re.compile(
     r"\b(?:CFR|CIF|DAP|DPU|DDP|CPT|CIP)\s+([A-Za-z][A-Za-z .'-]{1,60})"
     r"(?=[\r\n,;，；。]|$)", re.I)
 CURRENCY_RE = re.compile(r"\b(USD|EUR|CNY|GBP|JPY)\b", re.I)
+SPECIFICATION_RE = re.compile(
+    r"(?:规格|参数|specification|spec)\s*(?:改为|为|is|to|[:=])?\s*([^\r\n]{2,300})", re.I)
+DELIVERY_DEADLINE_RE = re.compile(
+    r"(?:期望交期|交期|delivery(?:\s+deadline)?|required\s+date)\s*"
+    r"(?:改为|为|is|to|[:=])?\s*([^\r\n]{2,120})", re.I)
 ALLOWED_CHANGES = frozenset({
     "product_description", "sku", "quantity", "destination", "incoterm",
     "payment_terms", "currency", "freight_cost_usd", "buyer",
-    "customer_company", "contact",
+    "customer_company", "contact", "quantity_unit", "specification",
+    "delivery_deadline",
 })
 
 
@@ -107,7 +124,15 @@ def extract_instruction_changes(content: str) -> dict[str, Any]:
     changes: dict[str, Any] = {"latest_instruction": text}
     if match := SKU_RE.search(text):
         changes["sku"] = match.group(0).upper()
-    if match := QUANTITY_RE.search(text) or LOOSE_QUANTITY_RE.search(text):
+    quantity_with_unit = QUANTITY_UNIT_RE.search(text)
+    if quantity_with_unit:
+        changes["quantity"] = int(quantity_with_unit.group(1).replace(",", ""))
+        unit = quantity_with_unit.group(2).casefold()
+        changes["quantity_unit"] = {
+            "pieces": "pcs", "units": "pcs", "个": "pcs", "件": "pcs", "条": "pcs", "台": "pcs",
+            "套": "sets", "boxes": "cartons", "箱": "cartons", "ton": "tons",
+        }.get(unit, unit)
+    elif match := QUANTITY_RE.search(text) or LOOSE_QUANTITY_RE.search(text):
         changes["quantity"] = int(match.group(1).replace(",", ""))
     if match := DESTINATION_RE.search(text) or INCOTERM_DESTINATION_RE.search(text):
         changes["destination"] = match.group(1).strip(" .")
@@ -117,6 +142,10 @@ def extract_instruction_changes(content: str) -> dict[str, Any]:
         changes["incoterm"] = match.group(1).upper()
     if match := CURRENCY_RE.search(text):
         changes["currency"] = match.group(1).upper()
+    if match := SPECIFICATION_RE.search(text):
+        changes["specification"] = match.group(1).strip(" .")
+    if match := DELIVERY_DEADLINE_RE.search(text):
+        changes["delivery_deadline"] = match.group(1).strip(" .")
     payment = re.search(
         r"(?:付款(?:条款)?|payment(?:[\s_-]+terms)?|zahlung)\s*"
         r"(?:改为|为|is|to|[:=])\s*([^\r\n]{2,160})",
@@ -175,12 +204,70 @@ def impacted_steps(changes: Mapping[str, Any], current_step: str | None = None) 
 class TaskRuntimeService:
     def __init__(self, repository: TaskRuntimeRepository, *,
                  artifact_root: str | Path = "outputs/task-runtime",
-                 worker_id: str = "task-runtime-local-worker"):
+                 worker_id: str = "task-runtime-local-worker",
+                 published_email_template: Callable[[], bool] | None = None,
+                 field_reviewer: Callable[[str, Mapping[str, Any]], Awaitable[dict[str, Any]]] | None = None):
         self.repository = repository
         self.artifact_root = Path(artifact_root).resolve()
         self.worker_id = worker_id
         self._listeners: list[Listener] = []
         self._run_lock = asyncio.Lock()
+        self._published_email_template = published_email_template
+        self._field_reviewer = field_reviewer
+
+    def templates(self) -> dict[str, Any]:
+        return public_templates()
+
+    def preflight(self, *, mode: str, sources: list[Mapping[str, Any]] | None = None,
+                  monitor_targets: list[Mapping[str, Any]] | None = None) -> dict[str, Any]:
+        if mode not in RUN_MODES:
+            raise TaskRuntimeError("task_mode_invalid", 422)
+        sources, monitor_targets = list(sources or []), list(monitor_targets or [])
+        blockers: list[dict[str, str]] = []
+        warnings: list[dict[str, str]] = []
+        ready = [{"code": "task_runtime_worker_available", "status": "ready"}]
+        if mode in {"full", "organize"} and not sources:
+            blockers.append({"code": "task_sources_required", "fix_action": "select_sources"})
+        if mode == "monitor" and not monitor_targets:
+            blockers.append({"code": "task_monitor_targets_required", "fix_action": "select_monitor_targets"})
+        for source in sources:
+            if not str(source.get("type") or "").strip() or not str(source.get("id") or "").strip():
+                blockers.append({"code": "task_source_invalid", "fix_action": "review_sources"})
+                break
+            if not self.repository.check_source_access(source):
+                blockers.append({"code": "task_source_unavailable",
+                                 "fix_action": "review_sources"})
+                break
+        allowed_monitor_types = {"task", "email", "mailbox", "outbox", "quote", "price_inventory"}
+        for target in monitor_targets:
+            if (not str(target.get("id") or "").strip()
+                    or str(target.get("type") or "") not in allowed_monitor_types):
+                blockers.append({"code": "task_monitor_target_invalid",
+                                 "fix_action": "select_monitor_targets"})
+                break
+            if not self.repository.check_monitor_target(target):
+                blockers.append({"code": "task_monitor_target_unavailable",
+                                 "fix_action": "select_monitor_targets"})
+                break
+        config = load_config()
+        template_ready = bool(self._published_email_template and self._published_email_template())
+        if not template_ready:
+            warnings.append({"code": "email_published_template_missing",
+                             "fix_action": "publish_email_template"})
+        if not config.email_smtp_worker_enabled:
+            warnings.append({"code": "email_smtp_worker_disabled",
+                             "fix_action": "enable_after_acceptance"})
+        execution_allowed = bool(mode == "full" and template_ready
+                                 and config.email_smtp_worker_enabled and not blockers)
+        return {
+            "template_id": TEMPLATE_ID, "template_version": TEMPLATE_VERSION,
+            "mode": mode, "start_allowed": not blockers,
+            "execution_allowed": execution_allowed, "blockers": blockers,
+            "warnings": warnings, "ready_checks": ready,
+            "ai_field_review_enabled": self._field_reviewer is not None,
+            "inquiry_field_contract": public_field_contract(),
+            "fix_actions": sorted({item["fix_action"] for item in blockers + warnings}),
+        }
 
     def subscribe(self, listener: Listener) -> None:
         if listener not in self._listeners:
@@ -216,23 +303,46 @@ class TaskRuntimeService:
         await self._publish_since(resolved_id, before)
         return result
 
-    async def create_task(self, owner: TaskOwner, conversation_id: str, content: str,
-                          *, title: str | None = None, changes: Mapping[str, Any] | None = None,
-                          run: bool = True, idempotency_key: str | None = None) -> dict[str, Any]:
+    async def create_task(self, owner: TaskOwner, conversation_id: str | None, content: str,
+                           *, title: str | None = None, changes: Mapping[str, Any] | None = None,
+                           run: bool = True, idempotency_key: str | None = None,
+                           mode: str | None = None,
+                           sources: list[Mapping[str, Any]] | None = None,
+                           monitor_targets: list[Mapping[str, Any]] | None = None) -> dict[str, Any]:
         explicit = normalize_changes(changes)
-        context = extract_instruction_changes(content)
+        sources, monitor_targets = list(sources or []), list(monitor_targets or [])
+        source_text = "\n".join(str(item.get("content") or "") for item in sources
+                                if item.get("content") not in (None, ""))
+        combined_content = "\n".join(item for item in (content, source_text) if item)[:100_000]
+        context = extract_instruction_changes(combined_content)
         context.update(explicit)
         context["source_instruction"] = content
+        if source_text:
+            context["source_text_hash"] = content_hash(source_text)
+        if mode is not None:
+            check = self.preflight(mode=mode, sources=sources, monitor_targets=monitor_targets)
+            if not check["start_allowed"]:
+                raise TaskRuntimeError(check["blockers"][0]["code"], 422)
+            context.update({"run_mode": mode, "sources": sources,
+                            "monitor_targets": monitor_targets, "preflight": check,
+                            "conversation_bound": bool(conversation_id)})
+            plan, template_id, template_version = (
+                plan_for_mode(mode), TEMPLATE_ID, TEMPLATE_VERSION)
+        else:
+            plan, template_id, template_version = RFQ_QUOTE_FOLLOWUP_PLAN, "rfq_quote_followup", 1
         payload = {"conversation_id": conversation_id, "content": content,
-                   "title": title, "changes": explicit}
+                   "title": title, "changes": explicit, "mode": mode,
+                   "sources": sources, "monitor_targets": monitor_targets}
         result = await self._mutate(
             None,
             lambda: self.repository.create_task(
-                owner, conversation_id, title or self._title(content), context,
-                RFQ_QUOTE_FOLLOWUP_PLAN),
+                owner, conversation_id, title or self._title(content or mode or "trade task"),
+                context, plan, template_id=template_id, template_version=template_version),
             owner=owner, operation="create", idempotency_key=idempotency_key,
             idempotency_payload=payload,
         )
+        if mode is not None and sources:
+            self.repository.add_input_snapshots(result["task_id"], sources)
         if run:
             await self.run_ready(task_id=result["task_id"])
             return self.repository.get_task(result["task_id"], owner)
@@ -273,18 +383,26 @@ class TaskRuntimeService:
         parsed = extract_instruction_changes(content)
         explicit = normalize_changes(changes)
         parsed.update(explicit)
-        impacts = impacted_steps(parsed, task.get("current_step_key"))
-        if task["status"] == "waiting_input" and task.get("current_step_key") in STEP_INDEX:
+        current_plan = list((task.get("plan") or {}).get("plan") or RFQ_QUOTE_FOLLOWUP_PLAN)
+        current_keys = [item["step_key"] for item in current_plan]
+        if task.get("template_id") == TEMPLATE_ID:
+            start_key = task.get("current_step_key") or "fact_extraction"
+            start = current_keys.index(start_key) if start_key in current_keys else 0
+            impacts = current_keys[start:]
+        else:
+            impacts = impacted_steps(parsed, task.get("current_step_key"))
+        if (task["status"] == "waiting_input"
+                and task.get("current_step_key") in current_keys):
             # New input must re-run the blocked validation step. Reusing a
             # waiting_input step would preserve the old human action forever
             # even though the required fields are now present in context.
-            blocked_index = STEP_INDEX[task["current_step_key"]]
-            impacts = [item["step_key"] for item in RFQ_QUOTE_FOLLOWUP_PLAN[blocked_index:]]
+            blocked_index = current_keys.index(task["current_step_key"])
+            impacts = current_keys[blocked_index:]
         payload = {"content": content, "changes": explicit}
         result = await self._mutate(
             task_id,
             lambda: self.repository.apply_instruction(
-                task_id, owner, content, parsed, impacts, RFQ_QUOTE_FOLLOWUP_PLAN),
+                task_id, owner, content, parsed, impacts, current_plan),
             owner=owner, operation="instruction", idempotency_key=idempotency_key,
             idempotency_payload=payload,
         )
@@ -308,13 +426,37 @@ class TaskRuntimeService:
 
     async def resolve_action(self, task_id: str, action_id: str, owner: TaskOwner,
                              decision: str, comment: str = "", *,
+                             data: Mapping[str, Any] | None = None,
                              idempotency_key: str | None = None) -> dict[str, Any]:
+        data = dict(data or {})
+        task = self.repository.get_task(task_id, owner)
+        action = next((item for item in task.get("human_actions", [])
+                       if item["action_id"] == action_id and item["status"] == "pending"), None)
+        if action and action["step_key"] == "uncertainty_triage" and decision in {
+                "supply", "select", "confirm", "resolve_conflict"}:
+            changes = data.get("values") if isinstance(data.get("values"), Mapping) else data
+            normalized = normalize_changes(changes)
+            if not normalized:
+                raise TaskRuntimeError("task_decision_values_required", 422)
+            current_plan = list((task.get("plan") or {}).get("plan") or [])
+            keys = [item["step_key"] for item in current_plan]
+            start = keys.index("fact_extraction") if "fact_extraction" in keys else 0
+            result = await self._mutate(
+                task_id,
+                lambda: self.repository.apply_instruction(
+                    task_id, owner, comment or f"human decision: {decision}", normalized,
+                    keys[start:], current_plan),
+                owner=owner, operation=f"decision:{action_id}", idempotency_key=idempotency_key,
+                idempotency_payload={"decision": decision, "comment": comment, "data": data},
+            )
+            await self.run_ready(task_id=task_id)
+            return self.repository.get_task(task_id, owner)
         result = await self._mutate(
             task_id,
             lambda: self.repository.resolve_action(
                 task_id, action_id, owner, decision, comment),
             owner=owner, operation=f"decision:{action_id}", idempotency_key=idempotency_key,
-            idempotency_payload={"decision": decision, "comment": comment},
+            idempotency_payload={"decision": decision, "comment": comment, "data": data},
         )
         if decision != "reject":
             await self.run_ready(task_id=task_id)
@@ -372,6 +514,99 @@ class TaskRuntimeService:
     async def _execute_step(self, claim: ClaimedStep) -> dict[str, Any]:
         context = dict(claim.context)
         previous = self._step_outputs(claim.task_id, claim.plan_version)
+
+        if claim.executor == "business_preflight":
+            preflight = dict(context.get("preflight") or {})
+            if preflight and not preflight.get("start_allowed", False):
+                raise TaskRuntimeError("task_preflight_blocked")
+            return self.repository.complete_step(claim, self.worker_id, preflight or {
+                "start_allowed": True, "execution_allowed": False,
+                "warnings": [{"code": "legacy_task_without_preflight"}],
+            })
+
+        if claim.executor == "source_ingestion":
+            sources = list(context.get("sources") or [])
+            return self.repository.complete_step(claim, self.worker_id, {
+                "source_count": len(sources),
+                "source_types": sorted({str(item.get("type") or "unknown") for item in sources}),
+            })
+
+        if claim.executor == "content_parsing":
+            sources = list(context.get("sources") or [])
+            return self.repository.complete_step(claim, self.worker_id, {
+                "parsed_count": len(sources), "failed_count": 0,
+                "parsers": sorted({str(item.get("type") or "unknown") for item in sources}),
+            })
+
+        if claim.executor == "data_normalization":
+            return self.repository.complete_step(claim, self.worker_id, {
+                "normalized_fields": sorted(key for key in context if key in ALLOWED_CHANGES),
+                "rules_version": "trade-normalization.v1",
+            })
+
+        if claim.executor == "entity_resolution":
+            return self.repository.complete_step(claim, self.worker_id, {
+                "status": "candidate_links_recorded", "automatic_high_impact_merge": False,
+            })
+
+        if claim.executor in {"fact_extraction", "authority_validation"}:
+            counts = self.repository.seed_business_records(claim.task_id, context)
+            return self.repository.complete_step(claim, self.worker_id, counts)
+
+        if claim.executor == "uncertainty_triage":
+            open_items = [item for item in self.repository.list_business_records(
+                claim.task_id, "uncertainties") if item.get("status") == "open"]
+            if open_items:
+                missing = sorted({item["field_name"] for item in open_items})
+                return self.repository.wait_step(
+                    claim, self.worker_id, status="waiting_input",
+                    prompt_key="task.prompt.resolve_uncertainties", missing=missing,
+                    output={"uncertainty_count": len(open_items), "missing_fields": missing})
+            return self.repository.complete_step(claim, self.worker_id, {"uncertainty_count": 0})
+
+        if claim.executor == "human_resolution":
+            return self.repository.complete_step(claim, self.worker_id, {
+                "status": "resolved_or_not_required"})
+
+        if claim.executor == "business_record_building":
+            return self.repository.complete_step(claim, self.worker_id, {
+                "fact_count": len(self.repository.list_business_records(claim.task_id, "facts")),
+                "entity_count": len(self.repository.list_business_records(claim.task_id, "entities")),
+                "external_effects": False,
+            })
+
+        if claim.executor == "recommendation_or_draft":
+            return self.repository.complete_step(claim, self.worker_id, {
+                "status": "internal_preview_ready", "automatic_send": False,
+                "email_template_required": True,
+            })
+
+        if claim.executor == "workspace_review":
+            return self.repository.wait_step(
+                claim, self.worker_id, status="waiting_review",
+                prompt_key="task.prompt.workspace_result_review",
+                output={"external_effects": False})
+
+        if claim.executor == "controlled_execution":
+            allowed = bool((context.get("preflight") or {}).get("execution_allowed"))
+            return self.repository.complete_step(claim, self.worker_id, {
+                "execution_allowed": allowed, "queued": False,
+                "reason": None if allowed else "external_execution_blocked",
+            })
+
+        if claim.executor == "monitor_schedule":
+            targets = list(context.get("monitor_targets") or [])
+            subscriptions = self.repository.create_monitor_subscriptions(claim.task_id, targets)
+            return self.repository.complete_step(claim, self.worker_id, {
+                "subscription_count": len(subscriptions),
+                "subscriptions": [item["subscription_id"] for item in subscriptions],
+            })
+
+        if claim.executor == "outcome_review":
+            return self.repository.complete_step(claim, self.worker_id, {
+                "status": "monitoring" if context.get("monitor_targets") else "completed",
+                "outcome_unknown_requires_human": True,
+            })
 
         if claim.executor == "inquiry_structuring":
             missing = []
@@ -607,7 +842,9 @@ class TaskRuntimeWorker:
     async def run(self, stop_event: asyncio.Event) -> None:
         while not stop_event.is_set():
             outcomes = await self.service.run_ready(max_steps=20)
-            if outcomes:
+            monitor_outcomes = await asyncio.to_thread(
+                self.service.repository.run_due_monitors, limit=100)
+            if outcomes or monitor_outcomes:
                 await asyncio.sleep(0)
                 continue
             try:

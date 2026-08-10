@@ -31,6 +31,7 @@ class EmailParseLimits:
 _TAG_RE = re.compile(r"<[^>]+>")
 _SCRIPT_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>", re.I | re.S)
 _BREAK_RE = re.compile(r"<(br|/p|/div|/li|/tr)\b[^>]*>", re.I)
+_MESSAGE_ID_RE = re.compile(r"<[^<>\s]+>")
 
 
 def _header(value: str | None) -> str:
@@ -118,6 +119,7 @@ def parse_email(raw: bytes, *, account_id: str, provider: str, folder: str,
         uidvalidity=uidvalidity, uid=uid,
         internet_message_id=_header(message.get("Message-ID")).strip(),
         thread_id=_header(message.get("In-Reply-To")).strip(),
+        references=tuple(_MESSAGE_ID_RE.findall(_header(message.get("References")))),
         from_name=_header(from_name), from_address=from_address,
         reply_to=_addresses(message.get_all("reply-to", [])),
         to=_addresses(message.get_all("to", [])), cc=_addresses(message.get_all("cc", [])),

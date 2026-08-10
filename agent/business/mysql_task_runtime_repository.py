@@ -70,6 +70,9 @@ class MySQLTaskRuntimeRepository(SQLiteTaskRuntimeRepository):
         "task_instance", "task_plan_revision", "task_step", "task_step_attempt",
         "task_checkpoint", "task_instruction", "task_human_action", "task_artifact",
         "task_event", "task_resume_outbox", "task_idempotency",
+        "task_input_snapshot", "task_business_entity", "task_field_fact",
+        "task_uncertainty", "task_monitor_subscription",
+        "task_archive", "archive_purge_job", "archive_purge_audit", "archive_idempotency",
     }
     REQUIRED_COLUMNS = {
         "task_instance": {"task_id", "tenant_id", "customer_account_id", "conversation_id",
@@ -79,6 +82,12 @@ class MySQLTaskRuntimeRepository(SQLiteTaskRuntimeRepository):
         "task_checkpoint": {"checkpoint_id", "task_id", "input_hash", "output_hash", "valid"},
         "task_event": {"task_id", "sequence", "safe_json", "internal_json"},
         "task_resume_outbox": {"command_id", "idempotency_key", "status", "lease_until"},
+        "task_archive": {"task_id", "archived_at", "archived_by", "monitor_state_json"},
+        "archive_purge_job": {"job_id", "object_type", "object_id_hash", "status",
+                              "deleted_counts_json", "staging_path"},
+        "archive_purge_audit": {"audit_id", "object_type", "object_id_hash", "actor_id",
+                                "deleted_counts_json", "purged_at"},
+        "archive_idempotency": {"scope", "idempotency_key", "payload_hash", "response_json"},
     }
 
     def __init__(self, connection=None):

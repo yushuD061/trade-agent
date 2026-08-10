@@ -1,0 +1,4 @@
+interface:
+  display_name: "Excel 分析管理报告"
+  short_description: "将多 Sheet Excel 转为单一离线 HTML 管理报告"
+  default_prompt: "使用 $excel-analysis-report 根据我的分析目标读取一个 .xlsx，通过质量门禁后生成单一、完全离线的正式 HTML。"

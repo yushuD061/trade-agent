@@ -1,0 +1,1 @@
+import { inject, type InjectionKey } from 'vue'; import type { ArchiveApi } from './api'; export const archiveApiKey: InjectionKey<ArchiveApi> = Symbol('archive-api'); export function useArchiveApi(){ const api=inject(archiveApiKey); if(!api)throw new Error('archive_api_not_provided'); return api }

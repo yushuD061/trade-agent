@@ -26,6 +26,7 @@ wheels/
 .env.*
 !.env.example
 !deploy/docker/.env.example
+!rag_evaluation/.env.ragas.example
 deploy/docker/.env
 data/*.dpapi.json
 botpy.log*
@@ -60,6 +61,14 @@ agent/business/data/
 # Test and coverage artifacts
 .coverage
 htmlcov/
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/.vite/
+frontend/test-results/
+frontend/playwright-report/
+!frontend/src/apps/workspace/
+!frontend/src/apps/workspace/**
 
 # Not published to GitHub
 test/

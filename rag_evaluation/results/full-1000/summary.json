@@ -1,0 +1,79 @@
+{
+  "created_at": "2026-07-31T13:38:48.858527+00:00",
+  "run_dir": "E:\\agent\\nanoclaw\\rag_evaluation\\results\\full-1000",
+  "versions": {
+    "ragas": "0.4.3",
+    "langchain_openai": "1.3.5",
+    "openai": "2.45.0"
+  },
+  "embedding_model": "Qwen/Qwen3-VL-Embedding-8B",
+  "ragas_runtime": {
+    "timeout_seconds": 120,
+    "max_workers": 20,
+    "batch_size": 50,
+    "judge_max_tokens": 2048
+  },
+  "runtime_history": "runtime_history.jsonl",
+  "schema_version": 1,
+  "dataset": "E:\\agent\\nanoclaw\\rag_evaluation\\datasets\\ragas_1000.jsonl",
+  "dataset_sha256": "5aa88888247e7ee85bbe14c492f1a8dd7d20758cbfedff14338932e99c88ed4f",
+  "dataset_rows": 1000,
+  "selected_rows": 1000,
+  "top_k": 5,
+  "rerank": true,
+  "samples": 1000,
+  "pipeline_errors": 0,
+  "retrieval": {
+    "hit_at_3": 0.298,
+    "hit_at_5": 0.477,
+    "mrr_at_5": 0.228383
+  },
+  "generation": {
+    "framework": "ragas",
+    "judge_model": "deepseek-v4-flash",
+    "evaluated_rows": 1000,
+    "faithfulness": {
+      "mean": 0.087143,
+      "valid_count": 350,
+      "failure_count": 650
+    },
+    "answer_relevancy": {
+      "mean": 0.353139,
+      "valid_count": 1000,
+      "failure_count": 0
+    },
+    "context_recall": {
+      "mean": 0.348015,
+      "valid_count": 999,
+      "failure_count": 1
+    }
+  },
+  "quality_gates": {
+    "hit_at_5": {
+      "value": 0.477,
+      "operator": ">=",
+      "threshold": 0.8,
+      "passed": false
+    },
+    "faithfulness": {
+      "value": 0.087143,
+      "operator": ">",
+      "threshold": 0.8,
+      "passed": false
+    },
+    "answer_relevancy": {
+      "value": 0.353139,
+      "operator": ">",
+      "threshold": 0.8,
+      "passed": false
+    },
+    "context_recall": {
+      "value": 0.348015,
+      "operator": ">",
+      "threshold": 0.7,
+      "passed": false
+    }
+  },
+  "generation_complete": false,
+  "overall_pass": null
+}

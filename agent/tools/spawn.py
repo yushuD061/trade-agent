@@ -27,6 +27,7 @@ from agent.tools.base import Tool
 from agent.tools.registry import ToolRegistry
 from agent.loop import AgentLoop
 from agent.context import ContextBuilder
+from agent.context_budget import ContextBudget, ContextBudgetManager
 from session.manager import SessionManager
 from providers.base import LLMProvider
 from privacy import safe_print as print
@@ -77,6 +78,8 @@ class SpawnSubagentTool(Tool):
         workspace: str,
         current_depth: int = 0,
         max_depth: int = 2,
+        context_budget: ContextBudget | None = None,
+        context_budget_factory: Callable[[str | None], ContextBudget] | None = None,
     ) -> None:
         """
         Args:
@@ -91,6 +94,8 @@ class SpawnSubagentTool(Tool):
         self.workspace = workspace
         self.current_depth = current_depth
         self.max_depth = max_depth
+        self.context_budget = context_budget
+        self.context_budget_factory = context_budget_factory
 
     @property
     def name(self) -> str:
@@ -145,6 +150,10 @@ class SpawnSubagentTool(Tool):
             return "错误: 缺少必填参数 'task'"
 
         try:
+            child_budget = (
+                self.context_budget_factory(model)
+                if self.context_budget_factory is not None else self.context_budget
+            )
             # 1. 创建 Provider
             provider = self.provider_factory(model)
 
@@ -161,6 +170,8 @@ class SpawnSubagentTool(Tool):
                     workspace=self.workspace,
                     current_depth=self.current_depth + 1,
                     max_depth=self.max_depth,
+                    context_budget=self.context_budget,
+                    context_budget_factory=self.context_budget_factory,
                 )
                 child_tools.register(child_spawn_tool)
 
@@ -185,6 +196,14 @@ class SpawnSubagentTool(Tool):
                 model=model,
                 max_iterations=16,  # 子 Agent 限制迭代次数
                 session_key="child:temp",
+                context_budget_manager=(
+                    ContextBudgetManager(child_budget)
+                    if child_budget is not None else None
+                ),
+                max_output_tokens=(
+                    child_budget.max_output_tokens
+                    if child_budget is not None else None
+                ),
             )
 
             # 不挂载压缩器（子 Agent 不需要）

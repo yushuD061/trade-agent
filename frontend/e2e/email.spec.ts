@@ -1,0 +1,56 @@
+import { expect, test } from '@playwright/test'
+
+test.beforeEach(async ({page,request})=>{expect((await request.post('/__test/reset')).ok()).toBe(true);await page.addInitScript(()=>{localStorage.clear();localStorage.setItem('nanoclaw-language','en')})})
+
+test('email inbound confirmation, approval and explicit delivery queue',async({page},info)=>{
+  test.skip(info.project.name!=='desktop-chromium')
+  await page.goto('/workspace?view=email')
+  await expect(page.getByRole('heading',{name:'Email workspace'})).toBeVisible()
+  await page.getByRole('button',{name:'Inbound review'}).click()
+  await page.getByText('RFQ for control boards').click()
+  await expect(page.locator('.email-detail pre').first()).toContainText('<script>alert(1)</script>')
+  await page.locator('.email-detail textarea').fill('{"country":"Germany"}')
+  await page.getByRole('button',{name:'Preview'}).click()
+  await page.getByRole('button',{name:'Human confirmation'}).click()
+  await page.locator('dialog[open] footer button.primary').click()
+  await expect(page.getByRole('button',{name:/RFQ for control boards/})).not.toBeVisible()
+  await page.getByRole('button',{name:'Quote approval'}).click()
+  await page.getByRole('button',{name:'Approve'}).click()
+  await page.locator('dialog[open] footer button.primary').click()
+  await page.locator('.email-panel .business-row').getByRole('button',{name:'Queue',exact:true}).click()
+  await page.locator('dialog[open] input[type=checkbox]').check()
+  await page.locator('dialog[open] footer button.primary').click()
+  await page.getByRole('button',{name:'Send queue'}).click()
+  await expect(page.getByText('pending',{exact:true})).toBeVisible()
+})
+
+test('email mobile panel stays above bottom navigation',async({page},info)=>{
+  test.skip(info.project.name!=='mobile-chromium')
+  await page.goto('/workspace?view=email')
+  const content=await page.locator('.business-content').boundingBox(),rail=await page.locator('.rail').boundingBox()
+  expect(content!.y+content!.height).toBeLessThanOrEqual(rail!.y+1)
+})
+
+test('email tabs remain visible and account labels follow locale',async({page},info)=>{
+  test.skip(info.project.name!=='desktop-chromium')
+  await page.goto('/workspace?view=email')
+  const tabs=page.locator('.email-tabs')
+  for(const name of ['Inbound review','Quote approval','Send queue','Templates','Reply drafts']){
+    await page.getByRole('button',{name}).click()
+    await expect(tabs).toBeVisible()
+    const tabBox=await tabs.boundingBox(),panelBox=await page.locator('.email-panel').boundingBox()
+    expect(tabBox!.y+tabBox!.height).toBeLessThanOrEqual(panelBox!.y+1)
+  }
+  await page.getByRole('button',{name:'Accounts'}).click()
+  await page.getByText('Add mailbox').click()
+  const addressInput=page.locator('.email-account-form input[type=email]')
+  await expect(addressInput).toBeVisible()
+  const inputBox=await addressInput.boundingBox(),formBox=await page.locator('.email-account-form').boundingBox()
+  expect(inputBox!.width).toBeGreaterThan(formBox!.width*.4)
+  await expect(page.getByText('Mailbox authorization code')).toBeVisible()
+  await expect(page.getByPlaceholder('One email address per line').first()).toBeVisible()
+  await page.locator('.language-button').click()
+  await page.locator('.language-menu button').filter({hasText:'Deutsch'}).click()
+  await expect(page.getByText('Postfach-Autorisierungscode')).toBeVisible()
+  await expect(page.getByPlaceholder('Eine E-Mail-Adresse pro Zeile').first()).toBeVisible()
+})

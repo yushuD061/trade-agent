@@ -106,8 +106,15 @@ class EmailDeliveryRepository:
         );
         """)
         columns = {row[1] for row in self.connection.execute("PRAGMA table_info(ops_email_delivery)")}
-        if "content_redacted_at" not in columns:
-            self.connection.execute("ALTER TABLE ops_email_delivery ADD COLUMN content_redacted_at TEXT")
+        for name, definition in (
+            ("content_redacted_at", "TEXT"),
+            ("source_type", "TEXT NOT NULL DEFAULT 'quote_legacy'"),
+            ("reply_draft_id", "TEXT"),
+            ("references_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("attachment_manifest_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ):
+            if name not in columns:
+                self.connection.execute(f"ALTER TABLE ops_email_delivery ADD COLUMN {name} {definition}")
         self.connection.commit()
 
     @staticmethod
@@ -249,11 +256,30 @@ class EmailDeliveryRepository:
             ).fetchone()
             if row is None:
                 raise EmailDeliveryRepositoryError("email_delivery_lease_lost")
-            account, _ = self._gate(
-                cursor, account_id=row["account_id"], quote_id=int(row["quote_id"]),
-                quote_version=int(row["quote_version"]), approval_key=int(row["approval_key"]),
-                content_hash=row["content_hash"],
-            )
+            if row["source_type"] == "email_reply":
+                draft = cursor.execute("""SELECT d.*,a.status AS approval_status,a.render_hash AS approval_hash,
+                  t.status AS template_status,t.version AS current_template_version
+                  FROM ops_email_reply_draft d JOIN ops_email_reply_approval a
+                    ON a.reply_draft_id=d.reply_draft_id AND a.status='approved'
+                  JOIN ops_email_template t ON t.template_id=d.template_id
+                  WHERE d.reply_draft_id=? AND d.status='queued' ORDER BY a.decided_at DESC LIMIT 1""",
+                  (row["reply_draft_id"],)).fetchone()
+                if (draft is None or draft["approval_hash"] != row["content_hash"]
+                        or draft["render_hash"] != row["content_hash"]
+                        or draft["template_status"] != "published"
+                        or int(draft["current_template_version"]) != int(draft["template_version"])):
+                    raise EmailDeliveryRepositoryError("email_reply_approval_stale")
+                account_row = cursor.execute("""SELECT * FROM ops_email_account
+                  WHERE account_id=? AND deleted_at IS NULL""", (row["account_id"],)).fetchone()
+                if account_row is None or not bool(account_row["outbound_enabled"]) or account_row["status"] != "healthy":
+                    raise EmailDeliveryRepositoryError("email_outbound_account_disabled")
+                account = dict(account_row)
+            else:
+                account, _ = self._gate(
+                    cursor, account_id=row["account_id"], quote_id=int(row["quote_id"]),
+                    quote_version=int(row["quote_version"]), approval_key=int(row["approval_key"]),
+                    content_hash=row["content_hash"],
+                )
             expected = hashlib.sha256(
                 (row["subject_snapshot"] + "\n" + row["body_snapshot"]).encode("utf-8")
             ).hexdigest()
@@ -262,7 +288,10 @@ class EmailDeliveryRepository:
             allowed = json.loads(account["allowed_recipients_json"] or "[]")
             if row["recipient"].lower() not in {item.lower() for item in allowed}:
                 raise EmailDeliveryRepositoryError("email_recipient_not_allowed")
-            return dict(row), account
+            delivery = dict(row)
+            delivery["references"] = json.loads(delivery.get("references_json") or "[]")
+            delivery["attachments"] = json.loads(delivery.get("attachment_manifest_json") or "[]")
+            return delivery, account
 
     def mark_smtp_accepted(self, delivery_id: str, worker_id: str,
                            internet_message_id: str | None = None) -> dict:

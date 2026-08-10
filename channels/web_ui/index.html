@@ -8,8 +8,12 @@
   <title>NanoClaw</title>
   <link rel="stylesheet" href="/static/app.css?v=20260725-pdf-review-1">
   <link rel="stylesheet" href="/static/trade-workbench.css?v=20260728-2">
+  <link rel="stylesheet" href="/static/trade-workflow-modes.css?v=20260802-1">
+  <link rel="stylesheet" href="/static/archive.css?v=20260803-1">
+  <link rel="stylesheet" href="/static/archive-confirm.css?v=20260803-1">
   <link rel="stylesheet" href="/static/css/markdown.css">
   <link rel="stylesheet" href="/static/import.css">
+  <link rel="stylesheet" href="/static/codex-glass.css?v=20260806-2">
 </head>
 <body class="rail-collapsed">
   <div class="app-shell">
@@ -32,11 +36,15 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v12H3z"/><path d="m3 7 9 7 9-7"/></svg>
           <span class="rail-label" data-i18n="nav.email">邮箱</span>
         </button>
-        <button class="rail-button" data-view="trade" aria-label="外贸作业台" title="外贸作业台">
+        <button class="rail-button" data-view="trade" data-i18n-title="nav.trade" aria-label="外贸作业台" title="外贸作业台">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16M6 17V8l6-4 6 4v9M9 17v-5h6v5"/><circle cx="12" cy="9" r="1"/></svg>
-          <span class="rail-label">外贸作业台</span>
+          <span class="rail-label" data-i18n="nav.trade">外贸作业台</span>
         </button>
-        <a id="customerPortalLink" class="rail-button rail-link" href="http://127.0.0.1:8766/" target="_blank" rel="noopener" data-i18n-title="nav.customer" aria-label="Customer portal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4z"/><path d="M8 9h8M8 13h5"/></svg><span class="rail-label" data-i18n="nav.customer">客户门户</span></a>
+        <button class="rail-button" data-view="archive" data-i18n-title="nav.archive" aria-label="归档">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v13H4zM3 3h18v4H3zM9 11h6"/></svg>
+          <span class="rail-label" data-i18n="nav.archive">归档</span>
+        </button>
+        <a id="officialWebsiteLink" class="rail-button rail-link" href="/official" target="_blank" rel="noopener" data-i18n-title="nav.official" aria-label="官网"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg><span class="rail-label" data-i18n="nav.official">官网</span></a>
       </nav>
       <div class="rail-bottom">
         <button id="railToggle" class="rail-button" data-i18n-title="nav.expand" aria-label="Expand navigation"><svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg><span class="rail-label" data-i18n="nav.expand">展开菜单</span></button>
@@ -63,7 +71,7 @@
     <section class="conversation-panel" id="conversationPanel">
       <header class="panel-header">
         <div><p class="eyebrow" data-i18n="workspace.label">WORKSPACE</p><h1 data-i18n="app.name">NanoClaw</h1></div>
-        <span class="workspace-actions"><button id="workspaceToggle" class="icon-button" data-i18n-title="workspace.collapse" aria-label="Collapse workspace"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button><button id="newChat" class="icon-button" data-i18n-title="chat.new" aria-label="New chat">
+        <span class="workspace-actions"><button id="workspaceToggle" class="icon-button" data-i18n-title="workspace.collapse" aria-label="Collapse workspace" aria-expanded="true"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button><button id="newChat" class="icon-button" data-i18n-title="chat.new" aria-label="New chat">
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
         </button></span>
       </header>
@@ -166,13 +174,33 @@
       <section id="tradeView" class="view trade-view" aria-labelledby="tradeTitle">
         <header class="stage-header"><button class="icon-button mobile-only mobile-menu-clone" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button><div class="title-block"><h2 id="tradeTitle" data-task-i18n="title">外贸任务工作台</h2><p data-task-i18n="subtitle">对话驱动 · 人工介入 · 从有效断点继续</p></div><button id="taskRefresh" class="secondary-button" data-task-i18n="refresh">刷新</button></header>
         <div class="task-workbench">
+          <section class="task-mode-grid" aria-label="外贸运行模式">
+            <button type="button" class="task-mode-card" data-task-mode="full"><span>01</span><strong>运行全流程</strong><small>整理数据、处理不确定项、生成结果并建立监测；外发仍需审批。</small></button>
+            <button type="button" class="task-mode-card" data-task-mode="organize"><span>02</span><strong>单独整理数据</strong><small>解析、清洗、关联和校验数据，结构上不包含任何外发步骤。</small></button>
+            <button type="button" class="task-mode-card" data-task-mode="monitor"><span>03</span><strong>单独监测</strong><small>只监测用户选择的任务、邮箱、Outbox 或业务记录。</small></button>
+          </section>
+          <section id="taskPreflightResult" class="task-preflight" hidden aria-live="polite"></section>
+          <dialog id="taskStartDialog" class="task-start-dialog">
+            <form id="taskStartForm" method="dialog">
+              <header><div><strong id="taskStartTitle">启动外贸工作流</strong><small>选择明确的数据源；系统只处理已授权的数据。</small></div><button type="button" id="taskStartClose" aria-label="关闭">×</button></header>
+              <input id="taskStartMode" type="hidden">
+              <section id="taskSourceFields">
+                <label>数据源类型<select id="taskSourceType"><option value="text">粘贴文本</option><option value="upload">上传文本文件</option><option value="email">已有邮件</option><option value="mailbox">邮箱账户</option><option value="business_record">已有业务记录</option></select></label>
+                <label>来源标识<input id="taskSourceId" placeholder="例如 email ID、邮箱账户 ID 或业务记录 ID"></label>
+                <label id="taskSourceFileLabel" hidden>选择文件<input id="taskSourceFile" type="file" accept=".txt,.md,.csv,.json,.eml,text/plain,text/csv,application/json,message/rfc822"></label>
+                <label id="taskSourceTextLabel">粘贴业务内容<textarea id="taskSourceText" rows="8" maxlength="100000" placeholder="粘贴客户邮件、询盘或待整理文本"></textarea></label>
+              </section>
+              <label id="taskMonitorFields" hidden>监测对象<textarea id="taskMonitorTargets" rows="6" placeholder="每行一个，格式 task:ID、email:ID、mailbox:ID、outbox:ID、quote:ID 或 price_inventory:SKU"></textarea></label>
+              <footer><button type="button" id="taskStartCancel" class="secondary-button">取消</button><button type="submit" class="primary-button">执行 Preflight 并启动</button></footer>
+            </form>
+          </dialog>
           <section class="task-overview" aria-live="polite"><div><span>HUMAN-IN-THE-LOOP</span><h3 data-task-i18n="overview">统一任务运行时</h3><p data-task-i18n="overviewHint">任务状态来自服务端检查点和事件，不由页面模拟。</p></div><div class="task-overview-stats"><strong id="taskRunningCount">0</strong><small data-task-i18n="activeTasks">活动任务</small><strong id="taskHumanCount">0</strong><small data-task-i18n="humanItems">待人工处理</small></div></section>
           <div class="task-layout">
             <aside class="task-list-panel"><header><div><span data-task-i18n="tasks">任务</span><small id="taskConversationScope">全部对话</small></div><button id="taskCreateFromConversation" type="button" data-task-i18n="newTask">从当前对话新建</button></header><div id="taskList" class="task-list"></div><details class="task-legacy"><summary data-task-i18n="legacy">旧版活动（只读）</summary><div id="taskLegacyList">—</div></details></aside>
             <section class="task-detail-panel">
               <div id="taskEmpty" class="task-empty"><span>N</span><h3 data-task-i18n="emptyTitle">从对话发起一项外贸任务</h3><p data-task-i18n="emptyHint">任务出现后，可在这里暂停、纠正方向、查看断点并恢复执行。</p></div>
               <div id="taskDetail" hidden>
-                <header class="task-detail-header"><div><span id="taskStatus" class="task-status"></span><h3 id="taskTitle"></h3><p><span id="taskId"></span><span>·</span><span id="taskPlanVersion"></span><span>·</span><span id="taskUpdatedAt"></span></p></div><div class="task-command-bar"><button id="taskPause" class="secondary-button" data-task-i18n="pause">暂停</button><button id="taskResume" class="secondary-button" data-task-i18n="resume">恢复</button><button id="taskRetry" class="secondary-button" data-task-i18n="retry">重试</button><button id="taskCancel" class="danger-button" data-task-i18n="cancel">取消</button></div></header>
+                <header class="task-detail-header"><div><span id="taskStatus" class="task-status"></span><h3 id="taskTitle"></h3><p><span id="taskId"></span><span>·</span><span id="taskPlanVersion"></span><span>·</span><span id="taskUpdatedAt"></span></p></div><div class="task-command-bar"><button id="taskPause" class="secondary-button" data-task-i18n="pause">暂停</button><button id="taskResume" class="secondary-button" data-task-i18n="resume">恢复</button><button id="taskRetry" class="secondary-button" data-task-i18n="retry">重试</button><button id="taskCancel" class="danger-button" data-task-i18n="cancel">取消</button><button id="taskArchive" class="secondary-button" data-task-i18n="archive">归档</button></div></header>
                 <section id="taskPlanDiff" class="task-plan-diff" hidden></section>
                 <div class="task-progress-grid"><article><small data-task-i18n="currentStep">当前步骤</small><strong id="taskCurrentStep">—</strong><p id="taskCurrentHint">—</p></article><article><small data-task-i18n="completed">已完成</small><strong id="taskCompletedCount">0</strong><p id="taskCheckpointCount">0 checkpoints</p></article><article><small data-task-i18n="nextSteps">待执行</small><strong id="taskPendingCount">0</strong><p id="taskNextStep">—</p></article></div>
                 <ol id="taskTimeline" class="task-timeline"></ol>
@@ -181,6 +209,14 @@
               </div>
             </section>
           </div>
+        </div>
+      </section>
+      <section id="archiveView" class="view archive-view" aria-labelledby="archiveTitle">
+        <header class="stage-header"><button class="icon-button mobile-only mobile-menu-clone" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button><div class="title-block"><h2 id="archiveTitle" data-archive-i18n="title">归档</h2><p data-archive-i18n="subtitle">恢复或彻底删除已归档的对话和外贸任务</p></div><button id="archiveRefresh" class="secondary-button" data-archive-i18n="refresh">刷新</button></header>
+        <div class="archive-content">
+          <div class="archive-toolbar"><input id="archiveSearch" data-archive-i18n-placeholder="search" placeholder="搜索标题"><select id="archiveTaskStatus"><option value="" data-archive-i18n="allStatus">全部任务状态</option><option value="completed" data-archive-i18n="completed">已完成</option><option value="failed" data-archive-i18n="failed">失败</option><option value="cancelled" data-archive-i18n="cancelled">已取消</option></select></div>
+          <section class="archive-section"><header><div><span data-archive-i18n="conversations">对话</span><small id="archiveConversationCount">0</small></div></header><div id="archiveConversationList" class="archive-list"></div><footer><button id="archiveConversationPrev" class="secondary-button" data-archive-i18n="previous">上一页</button><span id="archiveConversationPage">1</span><button id="archiveConversationNext" class="secondary-button" data-archive-i18n="next">下一页</button></footer></section>
+          <section class="archive-section"><header><div><span data-archive-i18n="tasks">外贸任务</span><small id="archiveTaskCount">0</small></div></header><div id="archiveTaskList" class="archive-list"></div><footer><button id="archiveTaskPrev" class="secondary-button" data-archive-i18n="previous">上一页</button><span id="archiveTaskPage">1</span><button id="archiveTaskNext" class="secondary-button" data-archive-i18n="next">下一页</button></footer></section>
         </div>
       </section>
       <section id="emailView" class="view email-view" aria-labelledby="emailTitle">
@@ -200,6 +236,8 @@
             <button type="button" data-email-tab="inbound" role="tab" aria-selected="false">邮件记录</button>
             <button type="button" data-email-tab="sendable" role="tab" aria-selected="false" data-i18n="email.tabSendable">待发送</button>
             <button type="button" data-email-tab="deliveries" role="tab" aria-selected="false" data-i18n="email.tabDeliveries">投递记录</button>
+            <button type="button" data-email-tab="templates" role="tab" aria-selected="false">回复模板</button>
+            <button type="button" data-email-tab="replies" role="tab" aria-selected="false">回复草稿</button>
           </div>
           <section id="emailAccountsPanel" class="email-tab-panel active" data-email-panel="accounts" role="tabpanel">
             <aside class="email-account-sidebar">
@@ -243,6 +281,8 @@
           </section>
           <section class="email-tab-panel email-delivery-panel" data-email-panel="sendable" role="tabpanel" hidden><div class="email-review-toolbar"><strong data-i18n="email.quoteApprovalQueue">邮件报价、审批与待投递队列</strong><button id="emailSendableRefresh" type="button" class="secondary-button" data-i18n="email.refresh">刷新</button></div><div id="emailSendableContent" class="email-delivery-list" aria-live="polite"></div></section>
           <section class="email-tab-panel email-delivery-panel" data-email-panel="deliveries" role="tabpanel" hidden><div class="email-review-toolbar"><span data-i18n="email.acceptedRule">SMTP accepted 不代表最终送达或已读。</span><button id="emailDeliveriesRefresh" type="button" class="secondary-button" data-i18n="email.refresh">刷新</button></div><div id="emailDeliveriesContent" class="email-delivery-list" aria-live="polite"></div></section>
+              <section class="email-tab-panel email-reply-panel" data-email-panel="templates" role="tabpanel" hidden><form id="emailTemplateForm" class="email-reply-form"><header><strong>固定回复模板</strong><small>已发布版本不可修改；编辑请创建新版本。</small></header><label>模板键<input id="emailTemplateKey" value="quotation_reply" required></label><label>语言<input id="emailTemplateLocale" value="en" required></label><label class="wide">主题模板<input id="emailTemplateSubject" placeholder="Re: {{original_subject}}" required></label><label class="wide">正文模板<textarea id="emailTemplateBody" rows="10" required></textarea></label><label class="wide">占位符定义（JSON 数组）<textarea id="emailTemplatePlaceholders" rows="6">[{"name":"original_subject","type":"string","required":true,"source":"email.subject"},{"name":"customer_name","type":"string","required":false,"source":"email.from_name"}]</textarea></label><button type="submit" class="email-primary-button">创建草稿版本</button></form><div id="emailTemplateList" class="email-reply-list"></div></section>
+          <section class="email-tab-panel email-reply-panel" data-email-panel="replies" role="tabpanel" hidden><form id="emailReplyDraftForm" class="email-reply-form"><header><strong>原邮件回复渲染</strong><small>所有必填占位符都有可信来源后才可批准。</small></header><label>来信 ID<input id="emailReplyEmailId" type="number" min="1" required></label><label>模板 ID<input id="emailReplyTemplateId" required></label><label class="wide">变量快照（JSON）<textarea id="emailReplyVariables" rows="8">{}</textarea></label><button type="submit" class="email-primary-button">生成渲染预览</button></form><div id="emailReplyDraftList" class="email-reply-list"></div></section>
         </div>
       </section>
     </main>
@@ -258,9 +298,12 @@
       <menu><button id="emailQueueCancel" type="button" class="secondary-button" data-i18n="email.cancel">取消</button><button id="emailQueueSubmit" type="submit" class="email-primary-button" data-i18n="email.queueSubmit">明确确认并入队</button></menu>
     </form>
   </dialog>
+  <dialog id="archiveDialog" class="archive-dialog"><form id="archiveDialogForm"><header><strong id="archiveDialogTitle"></strong><button id="archiveDialogClose" type="button" aria-label="Close">×</button></header><div id="archiveImpact"></div><label class="archive-confirm-check"><input id="archiveConfirmation" type="checkbox" required><span data-archive-i18n="confirmIrreversible">我已了解：彻底删除后无法恢复</span></label><footer><button id="archiveDialogCancel" type="button" class="secondary-button" data-archive-i18n="cancel">取消</button><button id="archiveDialogSubmit" type="submit" class="danger-button" data-archive-i18n="purge" disabled>彻底删除</button></footer></form></dialog>
   <div id="mobileBackdrop" class="mobile-backdrop"></div>
   <script src="/static/js/markdown.js" defer></script>
   <script src="/static/app.js?v=20260727-ocr-review-1" defer></script>
   <script src="/static/trade-workbench.js?v=20260728-1" defer></script>
+  <script src="/static/archive.js?v=20260803-1" defer></script>
+  <script src="/static/email-reply-ui.js?v=20260802-1" defer></script>
 </body>
 </html>

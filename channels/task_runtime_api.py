@@ -5,7 +5,7 @@ from dataclasses import asdict
 import hashlib
 import ipaddress
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
@@ -20,10 +20,21 @@ from agent.customer_identity.session_cookie import AUTH_COOKIE
 
 class CreateTaskPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    conversation_id: str
-    content: str = Field(min_length=1, max_length=10000)
+    conversation_id: str | None = None
+    content: str = Field(default="", max_length=10000)
     title: str | None = Field(default=None, max_length=255)
     changes: dict[str, Any] = Field(default_factory=dict)
+    mode: Literal["full", "organize", "monitor"] | None = None
+    sources: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    monitor_targets: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+
+
+class PreflightPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["full", "organize", "monitor"]
+    conversation_id: str | None = None
+    sources: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+    monitor_targets: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
 
 
 class InstructionPayload(BaseModel):
@@ -36,6 +47,7 @@ class DecisionPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     decision: str
     comment: str = Field(default="", max_length=1000)
+    data: dict[str, Any] = Field(default_factory=dict)
 
 
 def _loopback(value: str | None) -> bool:
@@ -96,6 +108,22 @@ def create_workspace_task_router(service: TaskRuntimeService, owner: TaskOwner,
         return {"items": [service.workspace_projection(item) for item in
                            service.repository.list_tasks(owner, conversation_id, limit)]}
 
+    @router.get("/templates")
+    async def templates(request: Request):
+        _workspace_guard(request)
+        return service.templates()
+
+    @router.post("/preflight")
+    async def preflight(payload: PreflightPayload, request: Request):
+        _workspace_guard(request)
+        try:
+            if payload.conversation_id and conversation_guard is not None:
+                conversation_guard(payload.conversation_id)
+            return service.preflight(mode=payload.mode, sources=payload.sources,
+                                     monitor_targets=payload.monitor_targets)
+        except Exception as exc:
+            _fail(exc)
+
     @router.post("", status_code=201)
     async def create_task(payload: CreateTaskPayload, request: Request,
                           idempotency_key: str | None = Header(None)):
@@ -103,11 +131,12 @@ def create_workspace_task_router(service: TaskRuntimeService, owner: TaskOwner,
         if not idempotency_key:
             raise HTTPException(400, "task_idempotency_key_required")
         try:
-            if conversation_guard is not None:
+            if payload.conversation_id and conversation_guard is not None:
                 conversation_guard(payload.conversation_id)
             return await service.create_task(owner, payload.conversation_id, payload.content,
                 title=payload.title, changes=payload.changes, run=True,
-                idempotency_key=idempotency_key)
+                idempotency_key=idempotency_key, mode=payload.mode,
+                sources=payload.sources, monitor_targets=payload.monitor_targets)
         except Exception as exc:
             _fail(exc)
 
@@ -127,6 +156,16 @@ def create_workspace_task_router(service: TaskRuntimeService, owner: TaskOwner,
         try:
             return {"items": [asdict(event) for event in service.repository.events(
                 task_id, after_sequence, owner)]}
+        except Exception as exc:
+            _fail(exc)
+
+    @router.get("/{task_id}/{record_kind}")
+    async def business_records(task_id: str, record_kind: Literal["entities", "facts", "uncertainties"],
+                               request: Request):
+        _workspace_guard(request)
+        try:
+            service.repository.get_task(task_id, owner)
+            return {"items": service.repository.list_business_records(task_id, record_kind)}
         except Exception as exc:
             _fail(exc)
 
@@ -164,10 +203,16 @@ def create_workspace_task_router(service: TaskRuntimeService, owner: TaskOwner,
             raise HTTPException(400, "task_idempotency_key_required")
         try:
             return await service.resolve_action(task_id, action_id, owner,
-                                                payload.decision, payload.comment,
+                                                payload.decision, payload.comment, data=payload.data,
                                                 idempotency_key=idempotency_key)
         except Exception as exc:
             _fail(exc)
+
+    @router.post("/{task_id}/human-actions/{action_id}/decision")
+    async def decide_human_action(task_id: str, action_id: str, payload: DecisionPayload,
+                                  request: Request,
+                                  idempotency_key: str | None = Header(None)):
+        return await decide(task_id, action_id, payload, request, idempotency_key)
 
     @router.get("/{task_id}/artifacts/{artifact_id}")
     async def artifact(task_id: str, artifact_id: str, request: Request):
@@ -283,7 +328,7 @@ def create_customer_task_router(service: TaskRuntimeService,
         actor = owner(request, x_csrf_token)
         try:
             return service.customer_projection(await service.resolve_action(
-                task_id, action_id, actor, payload.decision, payload.comment,
+                task_id, action_id, actor, payload.decision, payload.comment, data=payload.data,
                 idempotency_key=idempotency_key))
         except Exception as exc:
             _fail(exc)

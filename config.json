@@ -5,6 +5,25 @@
     "subagent": "deepseek-ai/DeepSeek-V4-Pro",
     "cheap": "deepseek-ai/DeepSeek-V4-Flash"
   },
+  "model_capabilities": {
+    "zai-org/GLM-5.2": {"context_window_tokens": 131072, "max_output_tokens": 16384},
+    "deepseek-ai/DeepSeek-V4-Pro": {"context_window_tokens": 65536, "max_output_tokens": 8192},
+    "deepseek-ai/DeepSeek-V4-Flash": {"context_window_tokens": 16384, "max_output_tokens": 4096}
+  },
+  "context": {
+    "context_window_tokens": 131072,
+    "max_output_tokens": 16384,
+    "context_safety_margin_tokens": 8192,
+    "customer_context_window_tokens": 65536,
+    "customer_max_output_tokens": 8192,
+    "customer_context_safety_margin_tokens": 4096,
+    "peer_context_window_tokens": 32768,
+    "peer_max_output_tokens": 4096,
+    "peer_context_safety_margin_tokens": 4096,
+    "subagent_context_window_tokens": 65536,
+    "subagent_max_output_tokens": 8192,
+    "subagent_context_safety_margin_tokens": 4096
+  },
   "workspace": ".",
   "max_iterations": 32,
   "identity_file": "identity.md",
@@ -13,8 +32,13 @@
     "host": "127.0.0.1",
     "port": 8765
   },
-  "customer_portal": {
+  "workspace_web": {
     "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8687
+  },
+  "customer_portal": {
+    "enabled": false,
     "host": "127.0.0.1",
     "port": 8766,
     "public_url": "",

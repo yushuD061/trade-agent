@@ -2,10 +2,13 @@
 
 import json
 import uuid
+import inspect
+import time
 
 from providers.base import LLMProvider, LLMResponse
 from agent.tools.registry import ToolRegistry
 from agent.context import ContextBuilder
+from agent.context_budget import ContextBudgetError, ContextBudgetManager, ContextUsage
 from session.manager import SessionManager
 from privacy import safe_print as print
 from agent.workflow import WorkflowService
@@ -37,6 +40,8 @@ class AgentLoop:
         memory_lifecycle=None,
         memory_request_factory=None,
         memory_command_router=None,
+        context_budget_manager: ContextBudgetManager | None = None,
+        max_output_tokens: int | None = None,
     ):
         """初始化 AgentLoop
 
@@ -60,6 +65,11 @@ class AgentLoop:
         self.memory_lifecycle = memory_lifecycle
         self.memory_request_factory = memory_request_factory
         self.memory_command_router = memory_command_router
+        self.context_budget_manager = context_budget_manager
+        self.max_output_tokens = max_output_tokens
+        self._last_context_usage: ContextUsage | None = None
+        self._last_provider_usage: dict = {}
+        self._last_provider_latency_ms: int | None = None
         self.consolidator = None  # 在整合压缩器之前先设为 None
         self._request_context: dict = {}
 
@@ -134,11 +144,50 @@ class AgentLoop:
                 messages = await self.consolidator.maybe_consolidate(messages)
             # a. 调用 LLM（打印思考提示）
             print(f"  💭 思考中... (第 {iteration + 1} 轮)", end="", flush=True)    
-            response = await self.provider.chat(
-                messages=messages,
-                tools=self.tools.get_definitions(),
-                model=self.model
+            tool_definitions = self.tools.get_definitions()
+            provider_messages = messages
+            if self.context_budget_manager is not None:
+                try:
+                    provider_messages, usage = self.context_budget_manager.fit(
+                        messages, tool_definitions,
+                    )
+                except ContextBudgetError:
+                    return ContextBudgetError.code
+                self._last_context_usage = usage
+                print(
+                    " context_budget="
+                    f"{usage.input_tokens}/{self.context_budget_manager.budget.max_input_tokens}"
+                    f" trimmed={usage.trimmed_tokens}"
+                    f" working={usage.working_memory_tokens}"
+                    f" long_term={usage.long_term_memory_tokens}"
+                    f" summary={usage.history_summary_tokens}"
+                    f" tools={usage.tool_result_tokens}",
+                    end="",
+                )
+            request = {
+                "messages": provider_messages,
+                "tools": tool_definitions,
+                "model": self.model,
+            }
+            if (
+                self.max_output_tokens is not None
+                and "max_output_tokens" in inspect.signature(self.provider.chat).parameters
+            ):
+                request["max_output_tokens"] = self.max_output_tokens
+            provider_started = time.perf_counter()
+            response = await self.provider.chat(**request)
+            self._last_provider_latency_ms = round(
+                (time.perf_counter() - provider_started) * 1000
             )
+            self._last_provider_usage = dict(response.usage or {})
+            if self._last_provider_usage:
+                print(
+                    " provider_usage="
+                    f"{self._last_provider_usage.get('prompt_tokens', 0)}/"
+                    f"{self._last_provider_usage.get('completion_tokens', 0)}"
+                    f" latency_ms={self._last_provider_latency_ms}",
+                    end="",
+                )
             print(" ✓")  # 思考完成
 
             if response.has_tool_calls and not self._tool_calls_allowed(response):
@@ -155,6 +204,8 @@ class AgentLoop:
 
             # b. 检查错误
             if response.finish_reason == "error":
+                if response.content == "context_window_exceeded":
+                    return "context_window_exceeded"
                 return self._finalize_response("抱歉，发生了错误，请稍后重试。")
 
             # c. 处理工具调用

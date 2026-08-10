@@ -1,0 +1,552 @@
+{
+  "meta": {
+    "title": "全球贸易走势与外贸经营机会",
+    "period": "2023-2026",
+    "audience": "外贸企业负责人",
+    "publisher": "World Trade Organization (WTO)",
+    "sourceFile": "trade_outlook25_data_e.xlsx",
+    "sourceUrl": "https://www.wto.org/english/res_e/booksp_e/trade_outlook25_data_e.xlsx",
+    "generatedAt": "2026-08-04",
+    "forecastYears": [
+      2025,
+      2026
+    ]
+  },
+  "headline": {
+    "goods2024": 2.86,
+    "goods2025Adjusted": -0.19,
+    "goods2026Adjusted": 2.51,
+    "services2025Adjusted": 3.95,
+    "tariffTradeImpact": -2.93,
+    "tariffGdpImpact": -0.61
+  },
+  "outlook": {
+    "years": [
+      2023,
+      2024,
+      2025,
+      2026
+    ],
+    "adjusted": {
+      "goods": [
+        -1.0,
+        2.86,
+        -0.19,
+        2.51
+      ],
+      "services": [
+        6.79,
+        6.79,
+        3.95,
+        4.08
+      ]
+    },
+    "baseline": {
+      "goods": [
+        -1.0,
+        2.86,
+        2.74,
+        2.95
+      ],
+      "services": [
+        6.79,
+        6.79,
+        5.09,
+        4.84
+      ]
+    },
+    "source": "Table 1 B5:I6; Table 2 B5:I6"
+  },
+  "regionContributions": {
+    "2025": [
+      {
+        "label": "North America",
+        "value": -1.71
+      },
+      {
+        "label": "Europe",
+        "value": 0.48
+      },
+      {
+        "label": "Asia",
+        "value": 0.6
+      },
+      {
+        "label": "Rest of World",
+        "value": 0.43
+      }
+    ],
+    "2026": [
+      {
+        "label": "North America",
+        "value": -0.14
+      },
+      {
+        "label": "Europe",
+        "value": 0.88
+      },
+      {
+        "label": "Asia",
+        "value": 1.37
+      },
+      {
+        "label": "Rest of World",
+        "value": 0.41
+      }
+    ],
+    "totals": {
+      "2025": -0.19,
+      "2026": 2.51
+    },
+    "source": "Chart 2 W12:AB16"
+  },
+  "regionalExports": [
+    {
+      "label": "North America",
+      "value": -12.61
+    },
+    {
+      "label": "South America c",
+      "value": 0.58
+    },
+    {
+      "label": "Europe",
+      "value": 1.03
+    },
+    {
+      "label": "CIS d",
+      "value": 4.42
+    },
+    {
+      "label": "Africa",
+      "value": 0.63
+    },
+    {
+      "label": "Middle East",
+      "value": 5.31
+    },
+    {
+      "label": "Asia",
+      "value": 1.61
+    }
+  ],
+  "products": [
+    {
+      "label": "Agricultural products",
+      "value": 3.08
+    },
+    {
+      "label": "Fuels and mining products",
+      "value": -5.27
+    },
+    {
+      "label": "Iron and steel",
+      "value": -5.79
+    },
+    {
+      "label": "Chemicals",
+      "value": 1.38
+    },
+    {
+      "label": "Office and telecommunications equipment",
+      "value": 9.83
+    },
+    {
+      "label": "of which: electronic components",
+      "value": 6.28
+    },
+    {
+      "label": "Automotive products",
+      "value": -0.99
+    },
+    {
+      "label": "Other machinery  a",
+      "value": 1.21
+    },
+    {
+      "label": "Textiles",
+      "value": 1.35
+    },
+    {
+      "label": "Clothing",
+      "value": 2.88
+    }
+  ],
+  "services": [
+    {
+      "label": "Transport",
+      "value": 0.45
+    },
+    {
+      "label": "Travel",
+      "value": 2.58
+    },
+    {
+      "label": "Other commercial services",
+      "value": 5.31
+    },
+    {
+      "label": "of which: Digitally delivered services",
+      "value": 5.63
+    },
+    {
+      "label": "Goods related services",
+      "value": 5.87
+    }
+  ],
+  "markets": [
+    {
+      "name": "United States of America",
+      "value": 3359.3,
+      "share": 13.57,
+      "growth": 6.03
+    },
+    {
+      "name": "China",
+      "value": 2587.2,
+      "share": 10.45,
+      "growth": 1.18
+    },
+    {
+      "name": "Germany",
+      "value": 1424.5,
+      "share": 5.76,
+      "growth": -2.93
+    },
+    {
+      "name": "United Kingdom",
+      "value": 816.0,
+      "share": 3.3,
+      "growth": 3.09
+    },
+    {
+      "name": "Netherlands",
+      "value": 811.6,
+      "share": 3.28,
+      "growth": -3.67
+    },
+    {
+      "name": "France",
+      "value": 750.2,
+      "share": 3.03,
+      "growth": -4.81
+    },
+    {
+      "name": "India",
+      "value": 701.6,
+      "share": 2.84,
+      "growth": 4.11
+    },
+    {
+      "name": "Mexico",
+      "value": 644.0,
+      "share": 2.6,
+      "growth": 3.62
+    },
+    {
+      "name": "Korea, Republic of",
+      "value": 631.8,
+      "share": 2.55,
+      "growth": -1.68
+    },
+    {
+      "name": "Canada",
+      "value": 573.3,
+      "share": 2.32,
+      "growth": 0.44
+    },
+    {
+      "name": "United Arab Emirates  1",
+      "value": 538.8,
+      "share": 2.18,
+      "growth": 14.5
+    },
+    {
+      "name": "Spain",
+      "value": 471.9,
+      "share": 1.91,
+      "growth": 0.43
+    },
+    {
+      "name": "Chinese Taipei",
+      "value": 401.1,
+      "share": 1.62,
+      "growth": 11.74
+    },
+    {
+      "name": "Viet Nam",
+      "value": 379.0,
+      "share": 1.53,
+      "growth": 16.35
+    },
+    {
+      "name": "Switzerland",
+      "value": 369.4,
+      "share": 1.49,
+      "growth": 1.04
+    },
+    {
+      "name": "Malaysia",
+      "value": 300.4,
+      "share": 1.21,
+      "growth": 13.06
+    },
+    {
+      "name": "Australia",
+      "value": 296.4,
+      "share": 1.2,
+      "growth": 3.12
+    },
+    {
+      "name": "Russian Federation  2",
+      "value": 294.5,
+      "share": 1.19,
+      "growth": -2.75
+    },
+    {
+      "name": "Brazil",
+      "value": 278.0,
+      "share": 1.12,
+      "growth": 9.99
+    }
+  ],
+  "tariffScenarios": [
+    {
+      "name": "贸易政策不确定性",
+      "trade": -0.53,
+      "gdp": -0.25
+    },
+    {
+      "name": "已实施关税",
+      "trade": -2.93,
+      "gdp": -0.61
+    },
+    {
+      "name": "对等关税",
+      "trade": -3.53,
+      "gdp": -0.65
+    },
+    {
+      "name": "不确定性外溢",
+      "trade": -4.26,
+      "gdp": -1.12
+    }
+  ],
+  "usExposure": [
+    {
+      "code": "aus",
+      "share": 3.7,
+      "gdp": -0.14
+    },
+    {
+      "code": "bra",
+      "share": 10.9,
+      "gdp": -0.15
+    },
+    {
+      "code": "can",
+      "share": 77.4,
+      "gdp": -1.69
+    },
+    {
+      "code": "chn",
+      "share": 14.8,
+      "gdp": -0.55
+    },
+    {
+      "code": "e27",
+      "share": 7.5,
+      "gdp": -0.11
+    },
+    {
+      "code": "eft",
+      "share": 11.4,
+      "gdp": -0.13
+    },
+    {
+      "code": "gbr",
+      "share": 13.7,
+      "gdp": -0.13
+    },
+    {
+      "code": "idn",
+      "share": 9.0,
+      "gdp": -0.03
+    },
+    {
+      "code": "ind",
+      "share": 17.5,
+      "gdp": -0.06
+    },
+    {
+      "code": "jpn",
+      "share": 20.1,
+      "gdp": -0.13
+    },
+    {
+      "code": "kor",
+      "share": 18.3,
+      "gdp": -0.21
+    },
+    {
+      "code": "lac",
+      "share": 18.8,
+      "gdp": -0.27
+    },
+    {
+      "code": "mex",
+      "share": 79.5,
+      "gdp": -1.21
+    },
+    {
+      "code": "min",
+      "share": 6.4,
+      "gdp": -0.03
+    },
+    {
+      "code": "oas",
+      "share": 11.2,
+      "gdp": -0.11
+    },
+    {
+      "code": "row",
+      "share": 1.4,
+      "gdp": -0.01
+    },
+    {
+      "code": "rus",
+      "share": 0.4,
+      "gdp": 0.04
+    },
+    {
+      "code": "sea",
+      "share": 12.5,
+      "gdp": -0.12
+    },
+    {
+      "code": "ssa",
+      "share": 5.1,
+      "gdp": 0.01
+    }
+  ],
+  "tradeDiversion": [
+    {
+      "region": "Africa",
+      "importsChina": 4.77,
+      "exportsUs": -0.37,
+      "importShareChina": 1.07,
+      "exportShareUs": -0.16
+    },
+    {
+      "region": "Asia (excl. China)",
+      "importsChina": 5.61,
+      "exportsUs": 1.69,
+      "importShareChina": 1.69,
+      "exportShareUs": 0.08
+    },
+    {
+      "region": "China",
+      "importsChina": 0.67,
+      "exportsUs": -77.47,
+      "importShareChina": 0.0,
+      "exportShareUs": -10.5
+    },
+    {
+      "region": "CIS",
+      "importsChina": 4.72,
+      "exportsUs": 5.47,
+      "importShareChina": 1.05,
+      "exportShareUs": 0.12
+    },
+    {
+      "region": "Europe",
+      "importsChina": 5.85,
+      "exportsUs": -7.82,
+      "importShareChina": 0.65,
+      "exportShareUs": -0.66
+    },
+    {
+      "region": "LDCs",
+      "importsChina": 4.31,
+      "exportsUs": 22.48,
+      "importShareChina": 0.23,
+      "exportShareUs": 3.18
+    },
+    {
+      "region": "Middle East",
+      "importsChina": 6.21,
+      "exportsUs": -2.02,
+      "importShareChina": 1.08,
+      "exportShareUs": -0.25
+    },
+    {
+      "region": "North America (excl. United States)",
+      "importsChina": 24.76,
+      "exportsUs": -6.81,
+      "importShareChina": 2.6,
+      "exportShareUs": -1.28
+    },
+    {
+      "region": "South America",
+      "importsChina": 8.58,
+      "exportsUs": -3.82,
+      "importShareChina": 2.1,
+      "exportShareUs": -0.72
+    },
+    {
+      "region": "United States",
+      "importsChina": -77.47,
+      "exportsUs": 11.9,
+      "importShareChina": -11.09,
+      "exportShareUs": 0.0
+    }
+  ],
+  "ldc": {
+    "exports2024": 274.5,
+    "exportsGrowth2025": 4.84,
+    "importsGrowth2025": 7.55,
+    "diversionExportsUs": 22.48
+  },
+  "evidence": [
+    {
+      "topic": "商品贸易量与地区预测",
+      "sheet": "Table 1",
+      "range": "B5:I38"
+    },
+    {
+      "topic": "服务贸易量与行业预测",
+      "sheet": "Table 2",
+      "range": "B5:I20"
+    },
+    {
+      "topic": "地区增长贡献",
+      "sheet": "Chart 2",
+      "range": "W12:AB16"
+    },
+    {
+      "topic": "产品贸易增速",
+      "sheet": "Chart 4",
+      "range": "M4:O17"
+    },
+    {
+      "topic": "主要进口市场",
+      "sheet": "Appendix Table 1",
+      "range": "G4:K42"
+    },
+    {
+      "topic": "关税情景冲击",
+      "sheet": "Chart 16",
+      "range": "K2:O4"
+    },
+    {
+      "topic": "美国市场暴露",
+      "sheet": "Chart 17",
+      "range": "V1:X20"
+    },
+    {
+      "topic": "贸易转移情景",
+      "sheet": "Chart 18",
+      "range": "V5:Z15"
+    }
+  ]
+}

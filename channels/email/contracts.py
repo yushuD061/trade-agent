@@ -25,6 +25,7 @@ class EmailEnvelope:
     uid: int
     internet_message_id: str = ""
     thread_id: str = ""
+    references: tuple[str, ...] = ()
     from_name: str = ""
     from_address: str = ""
     reply_to: tuple[str, ...] = ()

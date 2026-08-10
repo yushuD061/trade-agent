@@ -2,7 +2,7 @@ from __future__ import annotations
 from .chunking import ParentChildSplitter
 from dataclasses import replace
 
-from .contracts import CanonicalDocument, QueryRequest
+from .contracts import CanonicalDocument, QueryRequest, RetrievalTrace
 from .embeddings import MockEmbeddingProvider
 from .generation import answer_with_citations
 from .query_rewriter import QueryRewriter
@@ -46,8 +46,11 @@ class RagPipeline:
         if errors: raise RuntimeError("knowledge_index_delete_failed") from errors[0]
         semantic=deleted["semantic"]; keyword=deleted["keyword"]; parents=deleted["parents"]
         return {"document_id":document_id,"semantic_deleted":semantic,"keyword_deleted":keyword,"parents_deleted":parents}
-    def query(self, request: QueryRequest):
-        if self.router.route(request.query) == "mysql": return {"status":"BUSINESS_DATA_REQUIRED", "answer":"该问题必须回查 MySQL 业务权威库。", "citations":[]}
+    def retrieve(self, request: QueryRequest) -> RetrievalTrace:
+        """Run the exact production retrieval path without serializing protected context."""
+        route = self.router.route(request.query)
+        if route == "mysql":
+            return RetrievalTrace(route=route, status="BUSINESS_DATA_REQUIRED")
         queries=self.rewriter.rewrite(request.query, request.history)
         pool=max(request.top_k * (4 if request.rerank else 2), 10)
         recall_limit=max(request.top_n, pool)
@@ -55,15 +58,31 @@ class RagPipeline:
         results=reciprocal_rank_fusion(result_sets, pool)
         status=self.gate.classify(results)
         primary=queries[0] if queries else request.query
-        if status == "HIGH_CONFIDENCE" and request.rerank and len(results)>1: results=self.reranker.rerank(primary, results, len(results))
+        rerank_status = "disabled" if not request.rerank else "not_called"
+        if status == "HIGH_CONFIDENCE" and request.rerank and len(results)>1:
+            results=self.reranker.rerank(primary, results, len(results))
+            rerank_status=getattr(self.reranker, "last_status", "unknown")
         results=unique_parent_results(results, request.top_k)
         expanded=[]
         for result in results:
             parent=self.parent_store.get(result.child.parent_id, request.actor)
             expanded.append(replace(result, parent=parent) if parent is not None else result)
-        results=expanded
-        response=answer_with_citations(primary, results, status)
-        response["query_count"] = len(queries)
-        response["rerank_status"] = getattr(self.reranker, "last_status", "unknown") if request.rerank else "disabled"
-        response["retrieval_mode"] = self.retriever.last_mode
+        return RetrievalTrace(
+            route=route,
+            status=status,
+            queries=tuple(queries),
+            results=tuple(expanded),
+            rerank_status=rerank_status,
+            retrieval_mode=self.retriever.last_mode,
+        )
+
+    def query(self, request: QueryRequest):
+        trace = self.retrieve(request)
+        if trace.route == "mysql":
+            return {"status":"BUSINESS_DATA_REQUIRED", "answer":"该问题必须回查 MySQL 业务权威库。", "citations":[]}
+        primary=trace.queries[0] if trace.queries else request.query
+        response=answer_with_citations(primary, list(trace.results), trace.status)
+        response["query_count"] = len(trace.queries)
+        response["rerank_status"] = trace.rerank_status
+        response["retrieval_mode"] = trace.retrieval_mode
         return response
